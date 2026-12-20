@@ -4,7 +4,7 @@
 
     <application
         android:name=".App"
-        android:description="适用于手表QQ9.0.5版本的文艺复兴模块"
+        android:description="@string/app_description"
         android:label="QQ Revived"
         android:theme="@android:style/Theme.DeviceDefault"
         tools:ignore="MissingApplicationIcon">

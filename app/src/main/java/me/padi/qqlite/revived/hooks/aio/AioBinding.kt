@@ -14,9 +14,14 @@ import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.core.view.isVisible
 import androidx.paging.PagingData
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import me.padi.qqlite.revived.ModuleMainKt
 import me.padi.qqlite.revived.compose.screens.aio.AioUiController
 import me.padi.qqlite.revived.hooks.qav.QavRuntimeStore
@@ -30,6 +35,7 @@ import me.padi.qqlite.revived.shared.model.aio.AioLongPressMenuItem
 import me.padi.qqlite.revived.shared.model.aio.AioLongPressMenuState
 import me.padi.qqlite.revived.shared.model.aio.AioUiState
 import me.padi.qqlite.revived.shared.model.aio.sortedOldestFirst
+import me.padi.qqlite.revived.shared.model.aio.usableOriginalImagePath
 import me.padi.qqlite.revived.shared.model.home.AvatarSpec
 import java.io.File
 import java.lang.ref.WeakReference
@@ -56,6 +62,8 @@ internal class AioBinding(
     private val messageViewRefs = LinkedHashMap<String, WeakReference<View>>()
     private val pendingVoiceAutoPlayKeys = LinkedHashSet<String>()
     private val pendingEmotionDownloads = mutableMapOf<String, EmotionDownload>()
+    private val originalImageScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val requestedOriginalImages = mutableSetOf<String>()
     private var flushScheduled = false
     private var renderRefreshScheduled = false
     private var mediaRefreshSequence = 0
@@ -157,6 +165,8 @@ internal class AioBinding(
         cancelPendingHostAction()
         hostListSyncSequence++
         pendingEmotionDownloads.clear()
+        originalImageScope.coroutineContext.cancelChildren()
+        requestedOriginalImages.clear()
         clearScrollSnapshotForExit()
         AioRuntimeStore.clearChatTransientState(currentState.peer.stableKey())
     }
@@ -490,6 +500,7 @@ internal class AioBinding(
         val visibleMessages = messageKeys.mapNotNull { key ->
             currentState.messages.firstOrNull { it.key == key }
         }
+        visibleMessages.forEach { requestOriginalImage(it) }
         if (visibleMessages.any { it.needsMediaRefreshPoll() }) {
             schedulePendingMediaRefresh(currentState.messages)
         }
@@ -563,9 +574,8 @@ internal class AioBinding(
 
             AioMessageKind.Image,
             AioMessageKind.Giphy -> {
-                withHostMessageView(message) { itemView ->
-                    if (!itemView.performBoundMediaClick().clicked) onPreviewFallback()
-                }
+                requestOriginalImage(message, retry = true)
+                onPreviewFallback()
             }
 
             AioMessageKind.FaceBubble -> withHostMessageView(message) { it.performBoundMediaClick() }
@@ -708,6 +718,7 @@ internal class AioBinding(
             state.copy(
                 firstVisibleMessageKey = null,
                 firstVisibleMessageOffset = 0,
+                loadingOriginalImageKeys = emptySet(),
                 consumedScrollToBottomRequest = state.scrollToBottomRequest
             )
         }
@@ -753,13 +764,25 @@ internal class AioBinding(
     }
 
     private fun applyMessages(rows: List<AioMessage>, replace: Boolean) {
+        val previousRows = currentState.messages
+        val previousByKey = previousRows.associateBy { it.key }
         val nextByKey = LinkedHashMap<String, AioMessage>()
         if (!replace) {
-            currentState.messages.forEach { nextByKey[it.key] = it }
+            nextByKey.putAll(previousByKey)
         }
         rows.forEach { message ->
             rememberMessageView(message)
-            nextByKey[message.key] = message.copy(itemViewRef = null)
+            val oldOriginalPath = previousByKey[message.key]?.media?.originalImagePath
+            val media = message.media
+            val updatedMedia = if (media != null && media.imageElementId != 0L &&
+                media.originalImagePath.usableOriginalImagePath() == null &&
+                oldOriginalPath.usableOriginalImagePath() != null
+            ) {
+                media.copy(originalImagePath = oldOriginalPath)
+            } else {
+                media
+            }
+            nextByKey[message.key] = message.copy(media = updatedMedia, itemViewRef = null)
         }
 
         val nextRows = nextByKey.values
@@ -769,7 +792,7 @@ internal class AioBinding(
             .takeLast(MAX_RENDERED_MESSAGES)
         val visibleKeys = nextRows.mapTo(HashSet()) { it.key }
         messageViewRefs.keys.retainAll(visibleKeys)
-        val previousRows = currentState.messages
+        requestedOriginalImages.retainAll(visibleKeys)
         val changed = !previousRows.sameMessageUi(nextRows)
         updateState { state ->
             val peerNumber = state.peerNumber ?: if (
@@ -830,6 +853,36 @@ internal class AioBinding(
 
     private fun publishMessages(rows: List<AioMessage>) {
         _pagingMessages.value = PagingData.from(rows)
+    }
+
+    private fun requestOriginalImage(message: AioMessage, retry: Boolean = false) {
+        val media = message.media ?: return
+        val peer = currentState.peer
+        val key = message.key
+        if (media.imageElementId == 0L || message.msgId == 0L || peer.peerId.isBlank() ||
+            media.originalImagePath.usableOriginalImagePath() != null ||
+            key in currentState.loadingOriginalImageKeys
+        ) return
+        if (!requestedOriginalImages.add(key) && !retry) return
+
+        updateState { it.copy(loadingOriginalImageKeys = it.loadingOriginalImageKeys + key) }
+        originalImageScope.launch {
+            try {
+                val path = hookState.downloadOriginalImage(peer, message) ?: return@launch
+                if (currentState.peer != peer) return@launch
+                val rows = currentState.messages.map { row ->
+                    if (row.key == key && row.media?.imageElementId == media.imageElementId) {
+                        row.copy(media = row.media.copy(originalImagePath = path))
+                    } else {
+                        row
+                    }
+                }
+                updateState { it.copy(messages = rows, renderRevision = it.renderRevision + 1L) }
+                publishMessages(rows)
+            } finally {
+                updateState { it.copy(loadingOriginalImageKeys = it.loadingOriginalImageKeys - key) }
+            }
+        }
     }
 
     private fun currentHostListVb(): Any? {

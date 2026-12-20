@@ -23,15 +23,21 @@ import coil3.request.lifecycle
 import java.io.File
 
 @Composable
-internal fun AioAnimatedImage(source: String, modifier: Modifier, onError: () -> Unit) {
+internal fun AioAnimatedImage(
+    source: String,
+    modifier: Modifier,
+    onImageSize: (Int, Int) -> Unit,
+    onError: () -> Unit
+) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val reportImageSize by rememberUpdatedState(onImageSize)
     val reportError by rememberUpdatedState(onError)
     key(source, lifecycle) {
         AndroidView(
             factory = { context ->
                 AioAnimatedImageView(context, lifecycle).apply {
                     contentDescription = "图片"
-                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    scaleType = ImageView.ScaleType.FIT_CENTER
                     load(if (source.startsWith("/")) File(source) else source) {
                         lifecycle(lifecycle)
                         decoderFactory(
@@ -43,7 +49,10 @@ internal fun AioAnimatedImage(source: String, modifier: Modifier, onError: () ->
                         )
                         listener(
                             onError = { _, _ -> reportError() },
-                            onSuccess = { _, _ -> updatePlayback() }
+                            onSuccess = { _, result ->
+                                reportImageSize(result.image.width, result.image.height)
+                                updatePlayback()
+                            }
                         )
                     }
                 }

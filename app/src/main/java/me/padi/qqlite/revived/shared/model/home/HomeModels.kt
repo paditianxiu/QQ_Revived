@@ -164,7 +164,8 @@ data class PictureSpec(
     val isLocalFile: Boolean,
     val width: Int = 0,
     val height: Int = 0,
-    val alternateValues: List<String> = emptyList()
+    val alternateValues: List<String> = emptyList(),
+    val largeImageValues: List<String> = emptyList()
 )
 
 data class PictureUrlSpec(

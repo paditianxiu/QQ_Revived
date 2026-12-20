@@ -257,7 +257,13 @@ internal data class HomeHookState(
             item ?: return@mapNotNull null
             val local = (item.findFieldValue("localFileUrl") as? String)
                 ?.takeIf { it.isNotBlank() && File(it).isFile }
-            val urls = item.pictureUrlCandidates()
+            val largeUrls = listOfNotNull(
+                (item.findFieldValue("originUrl") ?: item.invokeNoArg("getOriginUrl"))?.toPictureUrlSpec(),
+                (item.findFieldValue("bigUrl") ?: item.invokeNoArg("getBigUrl"))?.toPictureUrlSpec()
+            )
+            val urls = listOfNotNull(item.findFieldValue("currentUrl"), item.invokeNoArg("getCurrentUrl"))
+                .mapNotNull { it.toPictureUrlSpec() } + largeUrls.asReversed() +
+                listOfNotNull(item.invokeNoArg("getPicUrlDec")?.toPictureUrlSpec())
             val urlsByValue = urls.mapNotNull { it.value.normalizedImageValue() }.distinct()
             val available = listOfNotNull(local) + urlsByValue
             val first = available.firstOrNull() ?: return@mapNotNull null
@@ -266,7 +272,8 @@ internal data class HomeHookState(
                 isLocalFile = first == local,
                 width = urls.firstOrNull()?.width ?: 0,
                 height = urls.firstOrNull()?.height ?: 0,
-                alternateValues = available.drop(1).filterNot { it == first }
+                alternateValues = available.drop(1).filterNot { it == first },
+                largeImageValues = largeUrls.mapNotNull { it.value.normalizedImageValue() }.distinct()
             )
         }
     }
@@ -275,16 +282,6 @@ internal data class HomeHookState(
         val uploaded = (findFieldValue("uploadnum") as? Number)?.toInt() ?: 0
         val entries = (findFieldValue("pics") as? List<*>)?.size ?: 0
         return maxOf(uploaded, entries)
-    }
-
-    private fun Any.pictureUrlCandidates(): List<PictureUrlSpec> {
-        return listOfNotNull(
-            findFieldValue("currentUrl"),
-            invokeNoArg("getCurrentUrl"),
-            findFieldValue("bigUrl"),
-            findFieldValue("originUrl"),
-            invokeNoArg("getPicUrlDec")
-        ).mapNotNull { it.toPictureUrlSpec() }
     }
 
     private fun Any.toPictureUrlSpec(): PictureUrlSpec? {

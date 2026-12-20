@@ -13,6 +13,10 @@ import android.widget.ImageView
 import android.widget.Toast
 import android.widget.TextView
 import androidx.core.os.BundleCompat
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import me.padi.qqlite.revived.hooks.common.findTargetClass
 import me.padi.qqlite.revived.shared.model.aio.AioEmotionCategory
 import me.padi.qqlite.revived.shared.model.aio.AioEmotionItem
@@ -25,6 +29,7 @@ import me.padi.qqlite.revived.shared.model.aio.AioMessageBadge
 import me.padi.qqlite.revived.shared.model.aio.AioMessageKind
 import me.padi.qqlite.revived.shared.model.aio.AioPeer
 import me.padi.qqlite.revived.shared.model.aio.AioWalletPreview
+import me.padi.qqlite.revived.shared.model.aio.usableOriginalImagePath
 import me.padi.qqlite.revived.shared.model.home.AvatarSpec
 import me.padi.qqlite.revived.utils.findActivity
 import org.json.JSONArray
@@ -1099,6 +1104,56 @@ internal data class AioHookState(
         }.getOrNull()
     }
 
+    suspend fun downloadOriginalImage(peer: AioPeer, message: AioMessage): String? =
+        withContext(Dispatchers.IO) {
+            val media = message.media ?: return@withContext null
+            val service = findMsgService(waitRuntime = false) ?: return@withContext null
+            val listenerClass = classLoader.findOptionalClass(I_KERNEL_MSG_LISTENER_CLASS)
+                ?: return@withContext null
+            val requestClass = classLoader.findOptionalClass(RICH_MEDIA_GET_REQUEST_CLASS)
+                ?: return@withContext null
+            val result = CompletableDeferred<String?>()
+            val listener = Proxy.newProxyInstance(classLoader, arrayOf(listenerClass)) { proxy, method, args ->
+                when (method.name) {
+                    "equals" -> proxy === args?.firstOrNull()
+                    "hashCode" -> System.identityHashCode(proxy)
+                    "toString" -> "OriginalImageDownloadListener"
+                    "onRichMediaDownloadComplete" -> {
+                        val info = args?.firstOrNull()
+                        val msgId = info?.findFieldValue("msgId") as? Long
+                        val elementId = info?.findFieldValue("msgElementId") as? Long
+                        val downloadType = info?.findFieldValue("fileDownType") as? Int
+                        if (msgId == message.msgId && elementId == media.imageElementId &&
+                            downloadType == PIC_DOWNLOAD_ORIGINAL
+                        ) {
+                            result.complete(info.findFieldValue("filePath") as? String)
+                        }
+                        null
+                    }
+                    else -> defaultInvocationReturn(method.returnType)
+                }
+            }
+            if (!registerKernelMsgListener(service, listenerClass, listener)) return@withContext null
+            try {
+                val requested = runCatching {
+                    val request = requestClass.getConstructor().newInstance()
+                    requestClass.getField("msgId").setLong(request, message.msgId)
+                    requestClass.getField("peerUid").set(request, peer.peerId)
+                    requestClass.getField("chatType").setInt(request, peer.chatType)
+                    requestClass.getField("elementId").setLong(request, media.imageElementId)
+                    requestClass.getField("downloadType").setInt(request, PIC_DOWNLOAD_ORIGINAL)
+                    requestClass.getField("downSourceType").setInt(request, 1)
+                    requestClass.getField("triggerType").setInt(request, 1)
+                    service.javaClass.getMethod("getRichMediaElement", requestClass).invoke(service, request)
+                }.isSuccess
+                if (!requested) return@withContext null
+                withTimeoutOrNull(20_000L) { result.await() }.usableOriginalImagePath()
+                    ?: media.originalImagePath.usableOriginalImagePath()
+            } finally {
+                unregisterKernelMsgListener(service, listenerClass, listener)
+            }
+        }
+
     private fun findHostRuntime(waitRuntime: Boolean): Any? {
         val mobileQQClass = classLoader.findOptionalClass(MOBILE_QQ_CLASS) ?: return null
         val mobileQQ = mobileQQClass.getDeclaredField("sMobileQQ")
@@ -1353,7 +1408,7 @@ internal data class AioHookState(
             }
             if (media == null) {
                 picElementGetter.invokeAny(element)?.let { pic ->
-                    media = parsePic(pic)
+                    media = parsePic(element, pic)
                     renderKind = AioMessageKind.Image
                 }
             }
@@ -2035,30 +2090,31 @@ internal data class AioHookState(
         return FORWARD_COUNT_REGEX.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
     }
 
-    private fun parsePic(pic: Any): AioMediaSpec {
+    private fun parsePic(element: Any, pic: Any): AioMediaSpec {
         val sourcePath = bestMediaCandidatePath(
             watchPicOriginPathMethod?.invokeStringOrNull(null, pic),
             picSourcePathGetter.invokeString(pic)
         )
         val thumbPath = bestMediaCandidatePath(
-            watchPicThumbPathMethod?.invokeStringOrNull(null, pic, PIC_THUMB_SIZE_SMALL),
-            watchPicThumbPathMethod?.invokeStringOrNull(null, pic, PIC_THUMB_SIZE_ORIGIN),
             watchPicThumbPathMethod?.invokeStringOrNull(null, pic, PIC_THUMB_SIZE_LARGE),
+            watchPicThumbPathMethod?.invokeStringOrNull(null, pic, PIC_THUMB_SIZE_AUTO),
+            watchPicThumbPathMethod?.invokeStringOrNull(null, pic, PIC_THUMB_SIZE_SMALL),
             picThumbPathGetter.invokeMapPath(pic)
         )
         val originUrl = picOriginUrlGetter.invokeString(pic)?.takeIf { it.isNotBlank() }
         return AioMediaSpec(
-            localPath = bestMediaCandidatePath(sourcePath, thumbPath),
+            localPath = sourcePath,
             remoteUrl = normalizeRemoteUrl(originUrl),
             previewPath = bestMediaCandidatePath(thumbPath, sourcePath),
-            playbackPath = bestMediaCandidatePath(sourcePath, thumbPath),
+            playbackPath = sourcePath,
             width = picWidthGetter.invokeInt(pic),
             height = picHeightGetter.invokeInt(pic),
             fileName = picFileNameGetter.invokeString(pic),
             originalImagePath = sourcePath,
             isAnimatedImage = runCatching {
                 watchPicIsAnimatedMethod?.invoke(null, pic) == true
-            }.getOrDefault(false)
+            }.getOrDefault(false),
+            imageElementId = (element.findFieldValue("elementId") as? Long) ?: 0L
         )
     }
 
@@ -2489,8 +2545,11 @@ internal data class AioHookState(
 
     companion object {
         private const val PIC_THUMB_SIZE_SMALL = 198
-        private const val PIC_THUMB_SIZE_ORIGIN = 0
+        private const val PIC_THUMB_SIZE_AUTO = 0
         private const val PIC_THUMB_SIZE_LARGE = 720
+        private const val PIC_DOWNLOAD_ORIGINAL = 1
+        private const val RICH_MEDIA_GET_REQUEST_CLASS =
+            "com.tencent.qqnt.kernel.nativeinterface.RichMediaElementGetReq"
         private val WHITESPACE_REGEX = Regex("\\s+")
         private val FORWARD_COUNT_REGEX = Regex("(\\d+)\\s*条(?:聊天记录|转发消息)")
         private val MULTI_FORWARD_TITLE_REGEX = Regex(

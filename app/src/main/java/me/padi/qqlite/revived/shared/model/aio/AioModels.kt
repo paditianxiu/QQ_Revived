@@ -1,7 +1,9 @@
 package me.padi.qqlite.revived.shared.model.aio
 
+import android.net.Uri
 import android.view.View
 import me.padi.qqlite.revived.shared.model.home.AvatarSpec
+import java.io.File
 import java.lang.ref.WeakReference
 
 data class AioPeer(
@@ -30,7 +32,8 @@ data class AioUiState(
     val longPressMenu: AioLongPressMenuState? = null,
     val firstVisibleMessageKey: String? = null,
     val firstVisibleMessageOffset: Int = 0,
-    val peerNumber: Long? = null
+    val peerNumber: Long? = null,
+    val loadingOriginalImageKeys: Set<String> = emptySet()
 )
 
 data class AioLongPressMenuState(
@@ -211,12 +214,21 @@ data class AioMediaSpec(
     val fileName: String? = null,
     val fileSize: Long = 0L,
     val originalImagePath: String? = null,
-    val isAnimatedImage: Boolean = false
+    val isAnimatedImage: Boolean = false,
+    val imageElementId: Long = 0L
 ) {
     val displayPath: String?
         get() = previewPath?.takeIf { it.isNotBlank() }
             ?: localPath?.takeIf { it.isNotBlank() }
             ?: remoteUrl?.takeIf { it.isNotBlank() }
+}
+
+internal fun String?.usableOriginalImagePath(): String? {
+    val path = this?.trim()?.takeIf(String::isNotBlank) ?: return null
+    if (path.startsWith("content://", ignoreCase = true)) return path
+    val filePath = if (path.startsWith("file://", ignoreCase = true)) Uri.parse(path).path else path
+    val file = filePath?.let(::File) ?: return null
+    return path.takeIf { file.isAbsolute && file.isFile && file.length() > 0L }
 }
 
 data class AioEmotionCategory(

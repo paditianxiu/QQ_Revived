@@ -124,6 +124,7 @@ import me.padi.qqlite.revived.shared.model.aio.AioMessage
 import me.padi.qqlite.revived.shared.model.aio.AioMessageBadge
 import me.padi.qqlite.revived.shared.model.aio.AioMessageKind
 import me.padi.qqlite.revived.shared.model.aio.AioPeer
+import me.padi.qqlite.revived.shared.model.aio.usableOriginalImagePath
 import me.padi.qqlite.revived.shared.model.home.AvatarSpec
 import me.padi.qqlite.revived.shared.model.ui.AioWindowInfo
 import me.padi.qqlite.revived.utils.LocalHostWindowMetrics
@@ -258,8 +259,14 @@ internal fun AioChatScreen(controller: AioUiController) {
                     showPbDialog = false
                 }
             })
+        val preview = previewMessage?.let { opened ->
+            uiState.messages.firstOrNull { it.key == opened.key } ?: opened
+        }
         AioMediaPreviewSheet(
-            message = previewMessage, onDismissRequest = { previewMessage = null })
+            message = preview,
+            loadingOriginal = preview?.key in uiState.loadingOriginalImageKeys,
+            onDismissRequest = { previewMessage = null }
+        )
         AioLongPressMenuPopup(
             state = uiState.longPressMenu,
             onDismissRequest = controller::dismissLongPressMenu,
@@ -591,9 +598,7 @@ private fun AioMessageList(
                         listState.visibleMessageAnchor()?.let { (key, offset) ->
                             controller.updateScrollSnapshot(key, offset)
                         }
-                        controller.clickMessage(clicked) {
-                            if (clicked.media.displayPathForImagePreview() != null) onPreviewMessage(clicked)
-                        }
+                        controller.clickMessage(clicked) { onPreviewMessage(clicked) }
                     },
                     onLongPressMessage = onLongPressMessage,
                     windowInfo = windowInfo
@@ -860,7 +865,6 @@ private fun MessageBubble(
                 AioMessageKind.Image, AioMessageKind.Giphy -> ImageMessageContent(
                     message = message,
                     renderRevision = renderRevision,
-                    controller = controller,
                     contentColor = contentColor
                 )
 
@@ -940,7 +944,6 @@ private fun TextMessageContent(message: AioMessage, contentColor: Color) {
 private fun ImageMessageContent(
     message: AioMessage,
     renderRevision: Long,
-    controller: AioUiController,
     contentColor: Color
 ) {
     val media = message.media
@@ -949,38 +952,53 @@ private fun ImageMessageContent(
     }
     var animationSourceIndex by remember(animationSources) { mutableIntStateOf(0) }
     val animationSource = animationSources.getOrNull(animationSourceIndex)
-    val frameModifier = Modifier
-        .fillMaxWidth()
-        .aspectRatio(resolveAspectRatio(media, 4f / 3f))
-    if (animationSource != null) {
-        AioAnimatedImage(
-            source = animationSource,
-            modifier = frameModifier
-                .clip(RoundedCornerShape(16.dp))
-                .background(MiuixTheme.colorScheme.secondaryContainer),
-            onError = { animationSourceIndex += 1 }
-        )
-    } else if (animationSources.isEmpty() && media.shouldPreferInlineHighQualityImage()) {
-        ImagePreviewFrame(
-            message = message,
-            source = media.displayPathForImagePreview(),
-            modifier = frameModifier
-        )
-    } else {
-        HostMessagePreview(
-            message = message,
-            renderRevision = renderRevision,
-            controller = controller,
-            modifier = frameModifier
-        ) {
-            ImagePreviewFrame(
-                message = message,
-                source = if (animationSources.isEmpty()) {
-                    media.displayPathForImagePreview()
-                } else {
-                    media.displayPathForPreview()
+    val imageSources = remember(media, renderRevision) {
+        listOfNotNull(
+            media?.originalImagePath.usableOriginalImagePath(),
+            media?.remoteUrl.takeUsableRemoteUrl(),
+            media?.previewPath.takeUsableImageSource()
+        ).distinct()
+    }
+    var imageSourceIndex by remember(imageSources) { mutableIntStateOf(0) }
+    val imageSource = imageSources.getOrNull(imageSourceIndex)
+    val source = animationSource ?: imageSource
+    var decodedAspectRatio by remember(message.key, source) { mutableStateOf<Float?>(null) }
+    val aspectRatio = decodedAspectRatio
+        ?: imageAspectRatio(media?.width ?: 0, media?.height ?: 0)
+        ?: 4f / 3f
+    Box(
+        modifier = Modifier
+            .heightIn(max = 360.dp)
+            .aspectRatio(aspectRatio)
+            .clip(RoundedCornerShape(16.dp))
+            .background(MiuixTheme.colorScheme.secondaryContainer),
+        contentAlignment = Alignment.Center
+    ) {
+        if (animationSource != null) {
+            AioAnimatedImage(
+                source = animationSource,
+                modifier = Modifier.fillMaxSize(),
+                onImageSize = { width, height -> decodedAspectRatio = imageAspectRatio(width, height) },
+                onError = { animationSourceIndex += 1 }
+            )
+        } else if (imageSource != null) {
+            AsyncImage(
+                model = rememberAioImageRequest(imageSource, "message-image:${message.key}"),
+                contentDescription = "图片",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+                onSuccess = { state ->
+                    val image = state.result.image
+                    decodedAspectRatio = imageAspectRatio(image.width, image.height)
                 },
-                modifier = frameModifier
+                onError = { imageSourceIndex += 1 }
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Filled.Image,
+                contentDescription = "图片",
+                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.size(38.dp)
             )
         }
     }
@@ -1121,7 +1139,7 @@ private fun rememberHostMessagePreviewView(
 
 @Composable
 private fun AioMediaPreviewSheet(
-    message: AioMessage?, onDismissRequest: () -> Unit
+    message: AioMessage?, loadingOriginal: Boolean, onDismissRequest: () -> Unit
 ) {
     if (message == null || message.renderKind == AioMessageKind.Video) return
     val media = message.media ?: return
@@ -1157,22 +1175,23 @@ private fun AioMediaPreviewSheet(
                 .background(Color.Black),
             contentAlignment = Alignment.Center
         ) {
-            AioImagePreviewContent(message = message, media = media)
+            AioImagePreviewContent(message = message, media = media, loadingOriginal = loadingOriginal)
         }
     }
 }
 
 @Composable
-private fun AioImagePreviewContent(message: AioMessage, media: AioMediaSpec) {
-    val source = media.displayPathForImagePreview() ?: return
-    val request = rememberAioImageRequest(source, "preview-image:${message.key}") ?: return
-    val preloadPainter = rememberAsyncImagePainter(model = request)
-    val imageState by preloadPainter.state.collectAsState()
+private fun AioImagePreviewContent(message: AioMessage, media: AioMediaSpec, loadingOriginal: Boolean) {
+    val source = media.originalImagePath.usableOriginalImagePath()
+        ?: media.remoteUrl.takeUsableRemoteUrl().takeUnless { loadingOriginal }
+    val request = source?.let { rememberAioImageRequest(it, "preview-image:${message.key}") }
+    val preloadPainter = request?.let { rememberAsyncImagePainter(model = it) }
+    val imageState = preloadPainter?.state?.collectAsState()?.value
     Box(
         modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center
     ) {
-        when (imageState) {
-            is AsyncImagePainter.State.Success -> {
+        when {
+            imageState is AsyncImagePainter.State.Success -> {
                 CoilZoomAsyncImage(
                     model = request,
                     contentDescription = "图片预览",
@@ -1181,9 +1200,9 @@ private fun AioImagePreviewContent(message: AioMessage, media: AioMediaSpec) {
                 )
             }
 
-            is AsyncImagePainter.State.Error -> {
+            imageState is AsyncImagePainter.State.Error || (request == null && !loadingOriginal) -> {
                 Text(
-                    text = "图片加载失败", color = Color.White, fontSize = 13.sp
+                    text = "原图加载失败", color = Color.White, fontSize = 13.sp
                 )
             }
 
@@ -1547,34 +1566,6 @@ private fun FileMessageContent(message: AioMessage, contentColor: Color) {
                     fontSize = 11.sp
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun ImagePreviewFrame(
-    message: AioMessage, source: String?, modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(MiuixTheme.colorScheme.secondaryContainer),
-        contentAlignment = Alignment.Center
-    ) {
-        if (!source.isNullOrBlank()) {
-            AsyncImage(
-                model = rememberAioImageRequest(source, "message-image:${message.key}"),
-                contentDescription = "图片",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Icon(
-                imageVector = Icons.Filled.Image,
-                contentDescription = null,
-                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.size(38.dp)
-            )
         }
     }
 }
@@ -2219,6 +2210,9 @@ private fun resolveAspectRatio(media: AioMediaSpec?, fallback: Float): Float {
     return (width.toFloat() / height.toFloat()).coerceIn(0.72f, 1.78f)
 }
 
+private fun imageAspectRatio(width: Int, height: Int): Float? =
+    if (width > 0 && height > 0) width.toFloat() / height else null
+
 private fun formatDuration(seconds: Int): String {
     val minutes = seconds / 60
     val remain = seconds % 60
@@ -2310,15 +2304,6 @@ private fun AioMediaSpec?.displayPathForPreview(): String? {
     return normalizeImageUrl(remoteUrl)
 }
 
-private fun AioMediaSpec?.displayPathForImagePreview(): String? {
-    if (this == null) return null
-    playbackPath.takeUsableMediaPath()?.let { return it }
-    localPath.takeUsableMediaPath()?.let { return it }
-    previewPath.takeUsableMediaPath()?.let { return it }
-    remoteUrl.takeUsableRemoteUrl()?.let { return it }
-    return null
-}
-
 private fun AioMediaSpec?.inlineAnimationSources(kind: AioMessageKind): List<String> {
     if (this == null) return emptyList()
     val paths = listOf(originalImagePath, playbackPath, localPath, remoteUrl, previewPath)
@@ -2328,11 +2313,11 @@ private fun AioMediaSpec?.inlineAnimationSources(kind: AioMessageKind): List<Str
         return emptyList()
     }
     return listOfNotNull(
-        originalImagePath.takeUsableAnimationPath(),
+        originalImagePath.takeUsableImageSource(),
         remoteUrl.takeUsableRemoteUrl(),
-        playbackPath.takeUsableAnimationPath(),
-        localPath.takeUsableAnimationPath(),
-        previewPath?.takeIf { it.hasAnimatedImageExtension() }.takeUsableAnimationPath()
+        playbackPath.takeUsableImageSource(),
+        localPath.takeUsableImageSource(),
+        previewPath?.takeIf { it.hasAnimatedImageExtension() }.takeUsableImageSource()
     ).distinct()
 }
 
@@ -2341,31 +2326,8 @@ private fun String?.hasAnimatedImageExtension(): Boolean {
     return path.endsWith(".gif", ignoreCase = true) || path.endsWith(".webp", ignoreCase = true)
 }
 
-private fun String?.takeUsableAnimationPath(): String? {
-    val path = this?.trim()?.takeIf(String::isNotBlank) ?: return null
-    return when {
-        path.startsWith("//") -> path.takeUsableRemoteUrl()
-        path.startsWith('/') -> {
-            val file = File(path)
-            path.takeIf { file.isFile && file.length() > 0L }
-        }
-        path.startsWith("file://", ignoreCase = true) -> {
-            val file = Uri.parse(path).path?.let(::File)
-            path.takeIf { file != null && file.isFile && file.length() > 0L }
-        }
-        path.startsWith("content://", ignoreCase = true) -> path
-        else -> path.takeUsableRemoteUrl()
-    }
-}
-
-private fun AioMediaSpec?.shouldPreferInlineHighQualityImage(): Boolean {
-    if (this == null) return false
-    val highQualityPath = playbackPath.takeUsableMediaPath()
-        ?: localPath.takeUsableMediaPath()
-        ?: return false
-    val preview = previewPath.takeUsableMediaPath()
-    return preview == null || preview != highQualityPath
-}
+private fun String?.takeUsableImageSource(): String? =
+    usableOriginalImagePath() ?: takeUsableRemoteUrl()
 
 private fun AioMediaSpec?.displayPathForPlayback(): String? {
     if (this == null) return null
