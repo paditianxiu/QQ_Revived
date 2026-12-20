@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,20 +24,32 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import me.padi.qqlite.revived.compose.component.state.AppLoadingIndicator
 import me.padi.qqlite.revived.compose.screens.home.*
 import me.padi.qqlite.revived.shared.model.home.HomeWindowInfo
 import me.padi.qqlite.revived.shared.model.home.HomeUiState
+import me.padi.qqlite.revived.shared.model.home.RecentPagination
 import me.padi.qqlite.revived.shared.model.home.RecentRow
+import me.padi.qqlite.revived.shared.model.home.coerceInHome
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 
@@ -45,6 +58,7 @@ internal fun RecentMessagesPage(
     controller: HomeUiController,
     uiState: HomeUiState,
     windowInfo: HomeWindowInfo,
+    barPadding: PaddingValues,
 ) {
     val rows = uiState.recentRows
     if (rows.isEmpty()) {
@@ -56,12 +70,64 @@ internal fun RecentMessagesPage(
     var pinnedExpanded by remember { mutableStateOf(true) }
     val listState = rememberHomeListState(uiState.recentScroll)
     PersistListScroll(listState, controller::updateRecentScroll)
+    val canRequestMore = {
+        val state = controller.uiState.value
+        val selectedPage = state.pages.getOrNull(state.currentIndex.coerceInHome(state.pages))
+        selectedPage?.title == "消息" && state.recentPagination == RecentPagination.Idle
+    }
+    LaunchedEffect(controller, listState) {
+        snapshotFlow {
+            listState.isScrollInProgress && listState.lastScrolledForward && !listState.canScrollForward
+        }.collect { reachedEnd ->
+            if (reachedEnd && canRequestMore()) controller.requestRecentLoadMore()
+        }
+    }
+    val loadMoreOnScroll = remember(controller, listState) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (source == NestedScrollSource.UserInput &&
+                    (consumed.y < 0f || available.y < 0f)
+                ) {
+                    requestIfNearEnd()
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (consumed.y < 0f || available.y < 0f) {
+                    requestIfNearEnd()
+                }
+                return Velocity.Zero
+            }
+
+            private fun requestIfNearEnd() {
+                if (!canRequestMore()) return
+
+                val layout = listState.layoutInfo
+                val lastVisible = layout.visibleItemsInfo.lastOrNull() ?: return
+                val nearEnd = lastVisible.index >= layout.totalItemsCount - 3 &&
+                    lastVisible.offset + lastVisible.size <= layout.viewportEndOffset
+                if (!listState.canScrollForward || nearEnd) {
+                    controller.requestRecentLoadMore()
+                }
+            }
+        }
+    }
+    val pagination = uiState.recentPagination
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .overScrollVertical(),
+            .overScrollVertical()
+            .nestedScroll(loadMoreOnScroll),
         state = listState,
-        contentPadding = PaddingValues(bottom = 16.dp),
+        contentPadding = PaddingValues(
+            top = barPadding.calculateTopPadding() + 16.dp,
+            bottom = barPadding.calculateBottomPadding() + 16.dp
+        ),
         verticalArrangement = Arrangement.spacedBy(windowInfo.listItemSpacing)
     ) {
         item(key = "recent-top-spacer") {
@@ -103,6 +169,27 @@ internal fun RecentMessagesPage(
                 row = row,
                 icon = Icons.AutoMirrored.Filled.Chat
             )
+        }
+        if (pagination != RecentPagination.Idle) {
+            item(key = "recent-pagination") {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    when (pagination) {
+                        RecentPagination.Loading -> AppLoadingIndicator(Modifier.size(24.dp))
+                        RecentPagination.Failed -> TextButton(
+                            text = "加载失败，重试",
+                            onClick = controller::requestRecentLoadMore
+                        )
+                        RecentPagination.End -> Text(
+                            text = "已加载全部会话",
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        )
+                        RecentPagination.Idle -> Unit
+                    }
+                }
+            }
         }
     }
 }

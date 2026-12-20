@@ -7,6 +7,7 @@ import android.view.ViewGroup
 import androidx.core.view.isVisible
 import me.padi.qqlite.revived.utils.removeHostComposeView
 import me.padi.qqlite.revived.shared.model.aio.AioMessage
+import me.padi.qqlite.revived.shared.model.aio.AioPeer
 import me.padi.qqlite.revived.shared.model.aio.AioUiState
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
@@ -15,39 +16,35 @@ internal object AioRuntimeStore {
     val mainHandler = Handler(Looper.getMainLooper())
     var latestBinding: WeakReference<AioBinding>? = null
     var latestComposeView: WeakReference<View>? = null
-    var latestMsgRepo: WeakReference<Any>? = null
     var latestAioListVb: WeakReference<Any>? = null
     var latestInputBarController: WeakReference<Any>? = null
     var latestNickNameAbility: WeakReference<Any>? = null
     var disabledHomeComposeView: WeakReference<View>? = null
     var disabledHomeComposeState: ViewState? = null
     var creatingFragment: WeakReference<Any>? = null
-    var latestListUiRows: List<*>? = null
     var aioSurfaceActive: Boolean = false
     val bindingsByRoot = WeakHashMap<View, WeakReference<AioBinding>>()
     val bindingsByFragment = WeakHashMap<Any, WeakReference<AioBinding>>()
     val snapshotsByPeer = LinkedHashMap<String, AioUiState>()
     private val pendingMessages = WeakHashMap<Any, MutableList<AioMessage>>()
-    private val orphanPendingMessages = ArrayList<AioMessage>()
+    private val reposByPeer = WeakHashMap<Any, Pair<Int, String>>()
     private var latestMemberInfoCache: Map<String, Any>? = null
 
     fun reset() {
         latestBinding = null
         latestComposeView = null
-        latestMsgRepo = null
         latestAioListVb = null
         latestInputBarController = null
         latestNickNameAbility = null
         disabledHomeComposeView = null
         disabledHomeComposeState = null
         creatingFragment = null
-        latestListUiRows = null
         aioSurfaceActive = false
         bindingsByRoot.clear()
         bindingsByFragment.clear()
         snapshotsByPeer.clear()
-        orphanPendingMessages.clear()
         pendingMessages.clear()
+        synchronized(reposByPeer) { reposByPeer.clear() }
         latestMemberInfoCache = null
     }
 
@@ -59,11 +56,29 @@ internal object AioRuntimeStore {
         }
     }
 
-    fun rememberMsgRepo(repo: Any?) {
-        if (repo != null) {
-            latestMsgRepo = WeakReference(repo)
+    fun unregisterBinding(hostFragment: Any?) {
+        val binding = bindingsByFragment.remove(hostFragment)?.get() ?: return
+        bindingsByRoot.entries.removeAll { it.value.get() === binding }
+        if (latestBinding?.get() === binding) latestBinding = null
+    }
+
+    fun rememberMsgRepo(peer: Pair<Int, String>, repo: Any) {
+        synchronized(reposByPeer) { reposByPeer[repo] = peer }
+    }
+
+    fun findMsgRepo(peer: AioPeer): Any? {
+        return synchronized(reposByPeer) {
+            reposByPeer.entries.firstOrNull { peer.matchesHostPeer(it.value) }?.key
         }
     }
+
+    fun findBindingForPeer(peer: Pair<Int, String>): AioBinding? {
+        return latestBinding?.get()?.takeIf { it.currentState.peer.matchesHostPeer(peer) }
+    }
+
+    private fun AioPeer.matchesHostPeer(peer: Pair<Int, String>): Boolean =
+        chatType == peer.first &&
+            (peerId == peer.second || (chatUin > 0L && chatUin.toString() == peer.second))
 
     fun rememberAioListVb(listVb: Any?) {
         if (listVb != null) {
@@ -224,24 +239,12 @@ internal object AioRuntimeStore {
     }
 
     fun bufferMessage(hostFragment: Any?, message: AioMessage) {
-        if (hostFragment == null) {
-            orphanPendingMessages.add(message)
-            return
-        }
+        if (hostFragment == null) return
         pendingMessages.getOrPut(hostFragment) { ArrayList() }.add(message)
     }
 
     fun drainPendingMessages(hostFragment: Any?): List<AioMessage> {
-        if (hostFragment == null && orphanPendingMessages.isEmpty()) return emptyList()
-        val messages = ArrayList<AioMessage>()
-        hostFragment?.let { fragment ->
-            pendingMessages.remove(fragment)?.let(messages::addAll)
-        }
-        if (orphanPendingMessages.isNotEmpty()) {
-            messages.addAll(orphanPendingMessages)
-            orphanPendingMessages.clear()
-        }
-        return messages
+        return pendingMessages.remove(hostFragment).orEmpty()
     }
 
     data class ViewState(

@@ -16,6 +16,8 @@ import android.view.Window
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Recomposer
+import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.graphics.drawable.toDrawable
@@ -29,6 +31,8 @@ import androidx.navigationevent.NavigationEventDispatcherOwner
 import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import java.util.IdentityHashMap
 import me.padi.qqlite.revived.hooks.common.StatusBarHook
 
@@ -39,6 +43,7 @@ internal fun ViewGroup.addHostComposeView(
     lifecycleAnchor: View = this,
     useWindowLayer: Boolean = false,
     wrapInContainer: Boolean = true,
+    isolateComposition: Boolean = false,
     configure: ComposeView.() -> Unit = {},
     onHostViewReady: (View) -> Unit = {},
     onHostViewDestroyed: (View) -> Unit = {},
@@ -60,6 +65,7 @@ internal fun ViewGroup.addHostComposeView(
         layoutParamsFactory = layoutParamsFactory,
         useWindowLayer = useWindowLayer,
         wrapInContainer = wrapInContainer,
+        isolateComposition = isolateComposition,
         configure = configure,
         onHostViewReady = onHostViewReady,
         onHostViewDestroyed = onHostViewDestroyed,
@@ -95,6 +101,7 @@ private class HostComposeBinding(
     private val layoutParamsFactory: ViewGroup.() -> ViewGroup.LayoutParams,
     private val useWindowLayer: Boolean,
     private val wrapInContainer: Boolean,
+    private val isolateComposition: Boolean,
     private val configure: ComposeView.() -> Unit,
     private val onHostViewReady: (View) -> Unit,
     private val onHostViewDestroyed: (View) -> Unit,
@@ -366,6 +373,14 @@ private class HostComposeBinding(
     ): ComposeView {
         return ComposeView(composeContext).apply {
             owner.install(this)
+            // A direct fragment transition can overlap the previous host's window recomposer.
+            val recomposer = if (isolateComposition) {
+                Recomposer(AndroidUiDispatcher.Main).also { isolated ->
+                    setParentCompositionContext(isolated)
+                }
+            } else {
+                null
+            }
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             isClickable = false
             isFocusable = false
@@ -392,10 +407,16 @@ private class HostComposeBinding(
                 override fun onViewAttachedToWindow(v: View) {
                     owner.install(v)
                     owner.resume()
+                    recomposer?.let { isolated ->
+                        CoroutineScope(AndroidUiDispatcher.Main).launch {
+                            isolated.runRecomposeAndApplyChanges()
+                        }
+                    }
                 }
 
                 override fun onViewDetachedFromWindow(v: View) {
                     disposeComposition()
+                    recomposer?.cancel()
                     owner.destroy()
                     removeOnAttachStateChangeListener(this)
                 }

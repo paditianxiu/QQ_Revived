@@ -37,7 +37,7 @@ internal object QavComposeHook : BaseHook() {
             ) {
                 val result = proceed()
                 val activity = thisObject as? Activity
-                if (activity?.javaClass == activityClass) {
+                if (activity != null && activity.javaClass == activityClass) {
                     runCatching {
                         debugLog("setContentView hit activity=${activity.javaClass.name}")
                         scheduleBindCompose(module, activity)
@@ -67,7 +67,7 @@ internal object QavComposeHook : BaseHook() {
             ) {
                 val result = proceed()
                 val activity = thisObject as? Activity
-                if (activity?.javaClass == activityClass) {
+                if (activity != null && activity.javaClass == activityClass) {
                     runCatching {
                         debugLog("onStart hit activity=${activity.javaClass.name}")
                         scheduleBindCompose(module, activity)

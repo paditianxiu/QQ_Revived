@@ -12,14 +12,15 @@ android {
         applicationId = "me.padi.qqlite.revived"
         minSdk = 26
         targetSdk = 37
-        versionCode = 102
-        versionName = "1.0.2"
+        compileSdkMinor = 2
+        versionCode = 103
+        versionName = "1.0.3"
 
         ndk {
             abiFilters.addAll(
                 arrayOf(
-                  "armeabi-v7a",
-                 "arm64-v8a"
+                    "armeabi-v7a",
+                    "arm64-v8a"
                 )
             )
         }
@@ -91,7 +92,6 @@ dependencies {
     implementation(libs.miuix.preference)
     implementation(libs.miuix.icons)
     implementation(libs.miuix.squircle)
-    implementation(libs.miuix.navigation3.ui)
 
     implementation("io.github.kyant0:backdrop:2.0.0")
     implementation("dev.chrisbanes.haze:haze:2.0.0-alpha03")

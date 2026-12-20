@@ -39,11 +39,10 @@ internal interface AioUiController {
     fun syncHostVisibleMessages(messageKeys: List<String>)
     fun updateScrollSnapshot(firstVisibleMessageKey: String?, firstVisibleMessageOffset: Int)
     fun copyMessageText(message: AioMessage, clipboardManager: ClipboardManager): Boolean
-    fun clickMessage(message: AioMessage)
+    fun clickMessage(message: AioMessage, onPreviewFallback: () -> Unit)
     fun doubleTapAvatar(message: AioMessage)
-    fun longClickMessage(message: AioMessage)
+    fun longClickMessage(message: AioMessage, anchor: IntOffset)
     fun sendPai(toUin: String, peerUin: String, chatType: Int): Boolean
-    fun rememberLongPressAnchor(anchor: IntOffset)
     fun showLongPressMenu(anchor: IntOffset, items: List<AioLongPressMenuItem>)
     fun dismissLongPressMenu()
     fun selectLongPressMenu(index: Int)

@@ -2,19 +2,20 @@ package me.padi.qqlite.revived.shared.viewmodel.home
 
 import androidx.lifecycle.ViewModel
 import me.padi.qqlite.revived.shared.model.home.ContactRow
+import me.padi.qqlite.revived.shared.model.home.ContactTab
 import me.padi.qqlite.revived.shared.model.home.HOME_QZONE_LOAD_MORE_INTERVAL_MS
 import me.padi.qqlite.revived.shared.model.home.HOME_QZONE_LOAD_MORE_TIMEOUT_MS
 import me.padi.qqlite.revived.shared.model.home.HomePage
 import me.padi.qqlite.revived.shared.model.home.HomeProfile
 import me.padi.qqlite.revived.shared.model.home.HomeUiState
 import me.padi.qqlite.revived.shared.model.home.QZoneFeedRow
+import me.padi.qqlite.revived.shared.model.home.RecentPagination
 import me.padi.qqlite.revived.shared.model.home.RecentRow
 import me.padi.qqlite.revived.shared.model.home.ScrollSnapshot
 import me.padi.qqlite.revived.shared.model.home.SelfActionRow
 import me.padi.qqlite.revived.shared.model.home.coerceInHome
 import me.padi.qqlite.revived.shared.model.home.sameContactUi
 import me.padi.qqlite.revived.shared.model.home.sameUi
-import me.padi.qqlite.revived.shared.model.home.sortedForMessageHome
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -33,26 +34,15 @@ class HomeViewModel(initialState: HomeUiState) : ViewModel() {
         return target
     }
 
-    fun upsertRecent(row: RecentRow) {
-        val rows = _uiState.value.recentRows.toMutableList()
-        val index = rows.indexOfFirst { it.key == row.key }
-        if (index >= 0) {
-            if (rows[index].sameUi(row)) return
-            val existing = rows[index]
-            rows[index] = row.copy(
-                orderHint = minOf(row.orderHint, existing.orderHint)
-            )
-        } else {
-            rows.add(row)
+    fun updateRecentRows(rows: List<RecentRow>) {
+        updateStateIfChanged(_uiState.value.recentRows != rows) { state ->
+            state.copy(recentRows = rows)
         }
-        val sortedRows = rows.sortedForMessageHome()
-        updateState { state -> state.copy(recentRows = sortedRows) }
     }
 
-    fun updateRecentRows(rows: List<RecentRow>) {
-        val sortedRows = rows.sortedForMessageHome()
-        updateStateIfChanged(_uiState.value.recentRows != sortedRows) { state ->
-            state.copy(recentRows = sortedRows)
+    fun updateRecentPagination(pagination: RecentPagination) {
+        updateStateIfChanged(_uiState.value.recentPagination != pagination) { state ->
+            state.copy(recentPagination = pagination)
         }
     }
 
@@ -112,9 +102,20 @@ class HomeViewModel(initialState: HomeUiState) : ViewModel() {
         }
     }
 
-    fun updateContactScroll(snapshot: ScrollSnapshot) {
-        updateStateIfChanged(_uiState.value.contactScroll != snapshot) { state ->
-            state.copy(contactScroll = snapshot)
+    fun selectContactTab(tab: ContactTab) {
+        updateStateIfChanged(_uiState.value.contactTab != tab) { state ->
+            state.copy(contactTab = tab)
+        }
+    }
+
+    fun updateContactScroll(tab: ContactTab, snapshot: ScrollSnapshot) {
+        when (tab) {
+            ContactTab.Friends -> updateStateIfChanged(_uiState.value.contactScroll != snapshot) {
+                it.copy(contactScroll = snapshot)
+            }
+            ContactTab.Groups -> updateStateIfChanged(_uiState.value.groupScroll != snapshot) {
+                it.copy(groupScroll = snapshot)
+            }
         }
     }
 

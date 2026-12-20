@@ -1,6 +1,9 @@
 package me.padi.qqlite.revived.hooks.aio
 
 internal const val WATCH_AIO_FRAGMENT_CLASS = "com.tencent.watch.aio_impl.ui.WatchAIOFragment"
+internal const val WATCH_ANI_STICKER_PACKAGE = "com.tencent.watch.aio_impl.ui.cell.superface"
+internal const val FACE_BUBBLE_MAX_DIALOG_CLASS =
+    "com.tencent.watch.aio_impl.ui.cell.facebubble.sender.FaceBubbleMaxDialog"
 internal const val VIEW_PAGER_CLASS = "androidx.viewpager2.widget.ViewPager2"
 internal const val FRAGMENT_CLASS = "androidx.fragment.app.Fragment"
 internal const val LIFECYCLE_OWNER_CLASS = "androidx.lifecycle.LifecycleOwner"
@@ -31,7 +34,7 @@ internal const val MSG_RECORD_CLASS = "com.tencent.qqnt.kernel.nativeinterface.M
 internal const val MSG_ELEMENT_CLASS = "com.tencent.qqnt.kernel.nativeinterface.MsgElement"
 internal const val TEXT_ELEMENT_CLASS = "com.tencent.qqnt.kernel.nativeinterface.TextElement"
 internal const val PIC_ELEMENT_CLASS = "com.tencent.qqnt.kernel.nativeinterface.PicElement"
-internal const val WATCH_PIC_ELEMENT_EXT_CLASS = "defpackage.WatchPicElementExtKt"
+internal const val WATCH_PIC_ELEMENT_EXT_CLASS = "WatchPicElementExtKt"
 internal const val ARK_ELEMENT_CLASS = "com.tencent.qqnt.kernel.nativeinterface.ArkElement"
 internal const val LINK_INFO_CLASS = "com.tencent.qqnt.kernel.nativeinterface.LinkInfo"
 internal const val MULTI_FORWARD_MSG_ELEMENT_CLASS =

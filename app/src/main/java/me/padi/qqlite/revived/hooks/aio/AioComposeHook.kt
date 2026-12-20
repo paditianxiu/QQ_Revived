@@ -10,32 +10,43 @@ import android.view.ViewGroup
 import me.padi.qqlite.revived.ModuleMainKt
 import me.padi.qqlite.revived.compose.screens.aio.AioChatScreen
 import me.padi.qqlite.revived.hooks.common.BaseHook
+import me.padi.qqlite.revived.hooks.common.findTargetClass
+import me.padi.qqlite.revived.shared.model.aio.AioPeer
 import me.padi.qqlite.revived.shared.model.aio.AioUiState
 import me.padi.qqlite.revived.utils.addHostComposeView
 import java.lang.ref.WeakReference
+import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal object AioComposeHook : BaseHook() {
     private var fragmentHookInstalled = false
+    private var faceBubbleEffectHookInstalled = false
     private var messageHookInstalled = false
     private var listUiHookInstalled = false
+    private var listCommitHookInstalled = false
     private var repoHookInstalled = false
     private var watchAioListVbHookInstalled = false
     private var nickNameAbilityHookInstalled = false
     private var hookState: AioHookState? = null
+    private val listOperations = WeakHashMap<Any, WeakReference<Any>>()
 
     override fun reset() {
         fragmentHookInstalled = false
+        faceBubbleEffectHookInstalled = false
         messageHookInstalled = false
         listUiHookInstalled = false
+        listCommitHookInstalled = false
         repoHookInstalled = false
         watchAioListVbHookInstalled = false
         nickNameAbilityHookInstalled = false
         hookState = null
+        synchronized(listOperations) { listOperations.clear() }
         AioRuntimeStore.reset()
     }
 
     override fun install(module: ModuleMainKt, classLoader: ClassLoader?) {
         val targetClassLoader = requireClassLoader(classLoader)
+        hookFaceBubbleEffect(module, targetClassLoader)
         val state = hookState ?: AioHookState.create(targetClassLoader).also { hookState = it }
         hookFragment(module, state)
         hookMessageBind(module, state)
@@ -43,6 +54,39 @@ internal object AioComposeHook : BaseHook() {
         hookMsgListRepo(module, state)
         hookWatchAioListVb(module, state)
         hookNickNameAbility(module, state)
+    }
+
+    private fun hookFaceBubbleEffect(module: ModuleMainKt, classLoader: ClassLoader) {
+        if (faceBubbleEffectHookInstalled) return
+
+        runCatching {
+            val dialogClass = classLoader.findTargetClass(FACE_BUBBLE_MAX_DIALOG_CLASS)
+            val popupShowing = dialogClass.getDeclaredField("c")
+                .apply { isAccessible = true }
+                .get(null) as AtomicBoolean
+            val cellClass = classLoader.findTargetClass("$WATCH_ANI_STICKER_PACKAGE.WatchAniStickerItemCell")
+            val showEffect = cellClass.getDeclaredMethod(
+                "n",
+                cellClass,
+                classLoader.findTargetClass("$WATCH_ANI_STICKER_PACKAGE.WatchAniStickerGroupWidget"),
+                classLoader.findTargetClass("$WATCH_ANI_STICKER_PACKAGE.WatchAniStickerMsgItem")
+            )
+            module.intercept(showEffect) {
+                synchronized(popupShowing) {
+                    // 跳过全屏预览分支，保留宿主对已播放状态的更新。
+                    val claimed = popupShowing.compareAndSet(false, true)
+                    try {
+                        proceed()
+                    } finally {
+                        if (claimed) popupShowing.set(false)
+                    }
+                }
+            }
+            faceBubbleEffectHookInstalled = true
+            module.logHook(Log.INFO, "AIO full-screen sticker effect hook installed")
+        }.onFailure {
+            module.logHook(Log.WARN, "AIO full-screen sticker effect hook skipped", it)
+        }
     }
 
     private fun hookFragment(module: ModuleMainKt, state: AioHookState) {
@@ -79,6 +123,7 @@ internal object AioComposeHook : BaseHook() {
                 state.watchAIOFragmentClass.getDeclaredMethod("onDestroy")
             ) {
                 AioRuntimeStore.findBindingForFragment(thisObject)?.clearTransientStateForExit()
+                AioRuntimeStore.unregisterBinding(thisObject)
                 val result = proceed()
                 AioRuntimeStore.releaseAioSurfaceForHome()
                 result
@@ -110,12 +155,11 @@ internal object AioComposeHook : BaseHook() {
                     val itemView = runCatching {
                         state.itemViewField.get(holder) as? View
                     }.getOrNull()
-                    val binding = AioRuntimeStore.findBindingForFragment(creatingFragment)
+                    val listView = state.readListOwnerView(thisObject)
+                    val binding = AioRuntimeStore.findBindingForView(listView)
                         ?: AioRuntimeStore.findBindingForView(itemView)
-                        ?: AioRuntimeStore.latestBinding?.get()
-                            ?.takeIf {
-                                creatingFragment == null || it.hostFragment() === creatingFragment
-                            }
+                        ?: AioRuntimeStore.findBindingForFragment(creatingFragment)
+                    if (binding == null && creatingFragment == null) return@runCatching
                     val message = state.toMessage(
                         data = args.getOrNull(2),
                         holder = holder,
@@ -125,9 +169,11 @@ internal object AioComposeHook : BaseHook() {
                         AioRuntimeStore.bufferMessage(creatingFragment, message)
                     } else {
                         if (Looper.myLooper() == Looper.getMainLooper()) {
+                            binding.attachHostListView(listView)
                             binding.enqueueMessage(message)
                         } else {
                             AioRuntimeStore.mainHandler.post {
+                                binding.attachHostListView(listView)
                                 binding.enqueueMessage(message)
                             }
                         }
@@ -148,11 +194,37 @@ internal object AioComposeHook : BaseHook() {
         if (listUiHookInstalled) return
         val submitMethod = state.listSubmitMethod ?: return
 
+        state.listCommitMethod?.let { method ->
+            runCatching {
+                module.intercept(method) {
+                    val differ = thisObject
+                    val result = proceed()
+                    val operation = synchronized(listOperations) {
+                        listOperations[differ]?.get()
+                    }
+                    if (operation != null) {
+                        AioRuntimeStore.mainHandler.post {
+                            syncListUiMessages(module, state, operation)
+                        }
+                    }
+                    result
+                }
+                listCommitHookInstalled = true
+            }.onFailure {
+                module.logHook(Log.WARN, "AIO compose list commit hook skipped", it)
+            }
+        }
+
         runCatching {
             module.intercept(submitMethod) {
                 val operation = thisObject
+                val tracked = operation != null && rememberListOperation(state, operation)
                 val result = proceed()
-                scheduleListUiSync(module, state, operation)
+                if (operation != null && (!listCommitHookInstalled || !tracked)) {
+                    AioRuntimeStore.mainHandler.post {
+                        syncListUiMessages(module, state, operation)
+                    }
+                }
                 result
             }
             listUiHookInstalled = true
@@ -170,7 +242,6 @@ internal object AioComposeHook : BaseHook() {
             runCatching {
                 module.hookConstructor(constructor) {
                     val result = proceed()
-                    AioRuntimeStore.rememberMsgRepo(thisObject)
                     resolveBindingForRepo(state, thisObject)
                     result
                 }
@@ -278,12 +349,18 @@ internal object AioComposeHook : BaseHook() {
                 val listVb = thisObject
                 AioRuntimeStore.rememberAioListVb(listVb)
                 val inputBar = state.readInputBarController(listVb)
-                val listView = state.readListUiView(args.getOrNull(2))
+                val operation = args.getOrNull(2)
                 AioRuntimeStore.rememberInputBarController(inputBar)
-                AioRuntimeStore.latestBinding?.get()?.let { binding ->
-                    binding.attachHostAioListVb(listVb)
-                    binding.attachInputBarController(inputBar)
-                    binding.attachHostListView(listView)
+                if (operation != null) {
+                    rememberListOperation(state, operation)
+                    AioRuntimeStore.mainHandler.post {
+                        val listView = runCatching { state.readListUiView(operation) }.getOrNull()
+                        AioRuntimeStore.findBindingForView(listView)?.let { binding ->
+                            binding.attachHostAioListVb(listVb)
+                            binding.attachInputBarController(inputBar)
+                        }
+                        syncListUiMessages(module, state, operation, ignoreEmpty = true)
+                    }
                 }
                 result
             }
@@ -323,48 +400,38 @@ internal object AioComposeHook : BaseHook() {
         }
     }
 
-    private fun scheduleListUiSync(
-        module: ModuleMainKt,
-        state: AioHookState,
-        operation: Any?
-    ) {
-        if (operation == null) return
-        AioRuntimeStore.mainHandler.post {
-            syncListUiMessages(module, state, operation)
+    private fun rememberListOperation(state: AioHookState, operation: Any): Boolean {
+        val differ = runCatching { state.readListDiffer(operation) }.getOrNull() ?: return false
+        synchronized(listOperations) {
+            listOperations[differ] = WeakReference(operation)
         }
-        AioRuntimeStore.mainHandler.postDelayed({
-            syncListUiMessages(module, state, operation)
-        }, LIST_UI_SYNC_DELAY_MS)
+        return true
     }
 
     private fun syncListUiMessages(
         module: ModuleMainKt,
         state: AioHookState,
-        operation: Any?
+        operation: Any,
+        ignoreEmpty: Boolean = false
     ) {
         runCatching {
-            val rows = state.readListUiMessages(operation)?.toList() ?: return@runCatching
-            AioRuntimeStore.latestListUiRows = rows
-            val listView = state.readListUiView(operation)
-            val binding = listView
-                ?.let(AioRuntimeStore::findBindingForView)
-                ?: AioRuntimeStore.latestBinding?.get()
-                ?: return@runCatching
+            val listView = state.readListUiView(operation) ?: return@runCatching
+            val binding = AioRuntimeStore.findBindingForView(listView) ?: return@runCatching
             binding.attachHostListView(listView)
-            if (binding.currentState.messages.isEmpty()) {
-                binding.replaceMessagesFromHost(rows)
-            } else {
-                binding.upsertMessagesFromHost(rows)
-            }
+            binding.attachHostListOperation(operation)
+            val rows = state.readListUiMessages(operation) ?: return@runCatching
+            if (ignoreEmpty && rows.isEmpty()) return@runCatching
+            binding.replaceMessagesFromHost(rows)
         }.onFailure {
             module.logHook(Log.WARN, "AIO compose list UI sync skipped", it)
         }
     }
 
     private fun resolveBindingForRepo(state: AioHookState, repo: Any?): AioBinding? {
-        if (!state.isWatchMsgListRepo(repo)) return null
-        AioRuntimeStore.rememberMsgRepo(repo)
-        val binding = AioRuntimeStore.latestBinding?.get() ?: return null
+        if (repo == null || !state.isWatchMsgListRepo(repo)) return null
+        val peer = state.readRepoPeer(repo) ?: return null
+        AioRuntimeStore.rememberMsgRepo(peer, repo)
+        val binding = AioRuntimeStore.findBindingForPeer(peer) ?: return null
         binding.attachHostMsgRepo(repo)
         return binding
     }
@@ -374,7 +441,7 @@ internal object AioComposeHook : BaseHook() {
         state: AioHookState,
         hostFragment: Any?,
         viewPager: View?,
-        peer: me.padi.qqlite.revived.shared.model.aio.AioPeer
+        peer: AioPeer
     ) {
         clipChildren = false
         clipToPadding = false
@@ -402,14 +469,14 @@ internal object AioComposeHook : BaseHook() {
             setTag(AIO_STATE_BINDING_KEY, it)
         }
         AioRuntimeStore.registerBinding(this, hostFragment, binding)
-        AioRuntimeStore.latestMsgRepo?.get()
-            ?.takeIf { state.isWatchMsgListRepo(it) }
-            ?.let(binding::attachHostMsgRepo)
-        if (binding.currentState.messages.isEmpty()) {
-            AioRuntimeStore.latestListUiRows?.let(binding::replaceMessagesFromHost)
-        }
+        AioRuntimeStore.findMsgRepo(peer)?.let(binding::attachHostMsgRepo)
         AioRuntimeStore.drainPendingMessages(hostFragment).forEach(binding::enqueueMessage)
         binding.flushMessagesNow()
+        binding.requestPeerNumber()
+        val operations = synchronized(listOperations) { listOperations.values.mapNotNull { it.get() } }
+        operations.forEach { operation ->
+            syncListUiMessages(module, state, operation, ignoreEmpty = true)
+        }
 
         AioRuntimeStore.mainHandler.postDelayed({
             binding.markLoaded()
@@ -509,7 +576,6 @@ internal object AioComposeHook : BaseHook() {
         }
     }
 
-    private const val LIST_UI_SYNC_DELAY_MS = 96L
 }
 
 private fun View.findActivityContentRoot(): ViewGroup? {

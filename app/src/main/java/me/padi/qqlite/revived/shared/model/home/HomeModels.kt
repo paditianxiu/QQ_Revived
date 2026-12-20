@@ -15,11 +15,14 @@ data class HomeUiState(
     val currentIndex: Int = 0,
     val profile: HomeProfile = HomeProfile(),
     val recentRows: List<RecentRow> = emptyList(),
+    val recentPagination: RecentPagination = RecentPagination.Idle,
     val contacts: List<ContactRow> = emptyList(),
     val qzoneFeeds: List<QZoneFeedRow> = emptyList(),
     val selfActions: List<SelfActionRow> = emptyList(),
     val recentScroll: ScrollSnapshot = ScrollSnapshot(),
+    val contactTab: ContactTab = ContactTab.Friends,
     val contactScroll: ScrollSnapshot = ScrollSnapshot(),
+    val groupScroll: ScrollSnapshot = ScrollSnapshot(),
     val qzoneScroll: ScrollSnapshot = ScrollSnapshot(),
     val selfScroll: ScrollSnapshot = ScrollSnapshot()
 ) {
@@ -29,6 +32,18 @@ data class HomeUiState(
     private companion object {
         val VISIBLE_SELF_ACTION_TITLES = setOf("我", "修改资料", "退出账号")
     }
+}
+
+enum class RecentPagination {
+    Idle,
+    Loading,
+    End,
+    Failed
+}
+
+enum class ContactTab {
+    Friends,
+    Groups
 }
 
 data class ScrollSnapshot(
@@ -97,8 +112,6 @@ data class RecentRow(
     val title: String,
     val summary: String,
     val time: String,
-    val sortTime: Long,
-    val orderHint: Int = Int.MAX_VALUE,
     val unread: Long,
     val pinned: Boolean,
     val avatar: AvatarSpec?,
@@ -113,7 +126,6 @@ data class ContactRow(
     val title: String,
     val type: String,
     val unread: Int,
-    val hasExtIcon: Boolean,
     val avatar: AvatarSpec?,
     val rawItem: Any,
     val fragmentRef: WeakReference<Any>
@@ -129,8 +141,11 @@ data class QZoneFeedRow(
     val totalPictureCount: Int,
     val rawFeed: Any,
     val fragmentRef: WeakReference<Any>,
-    val index: Int
+    val index: Int,
+    val video: QZoneVideoSpec? = null
 )
+
+data class QZoneVideoSpec(val cover: PictureSpec?, val durationSeconds: Int? = null)
 
 data class AvatarSpec(
     val chatType: Int,
@@ -145,7 +160,11 @@ data class AvatarSpec(
 }
 
 data class PictureSpec(
-    val value: String, val isLocalFile: Boolean, val width: Int = 0, val height: Int = 0
+    val value: String,
+    val isLocalFile: Boolean,
+    val width: Int = 0,
+    val height: Int = 0,
+    val alternateValues: List<String> = emptyList()
 )
 
 data class PictureUrlSpec(
@@ -156,27 +175,12 @@ data class SelfActionRow(
     val title: String, val rawAction: Any
 )
 
-fun RecentRow.sameUi(other: RecentRow): Boolean {
-    return key == other.key &&
-            title == other.title &&
-            summary == other.summary &&
-            time == other.time &&
-            sortTime == other.sortTime &&
-            orderHint == other.orderHint &&
-            unread == other.unread &&
-            pinned == other.pinned &&
-            avatar?.stableKey() == other.avatar?.stableKey()
-}
-
 fun ContactRow.sameUi(other: ContactRow): Boolean {
-    return key == other.key && title == other.title && type == other.type && unread == other.unread && hasExtIcon == other.hasExtIcon && avatar?.stableKey() == other.avatar?.stableKey()
+    return key == other.key && title == other.title && type == other.type &&
+        unread == other.unread && avatar?.stableKey() == other.avatar?.stableKey()
 }
 
 fun List<ContactRow>.sameContactUi(other: List<ContactRow>): Boolean {
     if (size != other.size) return false
     return indices.all { index -> this[index].sameUi(other[index]) }
-}
-
-fun List<RecentRow>.sortedForMessageHome(): List<RecentRow> {
-    return sortedByDescending { it.sortTime }
 }

@@ -12,6 +12,7 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.Toast
 import android.widget.TextView
+import androidx.core.os.BundleCompat
 import me.padi.qqlite.revived.hooks.common.findTargetClass
 import me.padi.qqlite.revived.shared.model.aio.AioEmotionCategory
 import me.padi.qqlite.revived.shared.model.aio.AioEmotionItem
@@ -25,6 +26,7 @@ import me.padi.qqlite.revived.shared.model.aio.AioMessageKind
 import me.padi.qqlite.revived.shared.model.aio.AioPeer
 import me.padi.qqlite.revived.shared.model.aio.AioWalletPreview
 import me.padi.qqlite.revived.shared.model.home.AvatarSpec
+import me.padi.qqlite.revived.utils.findActivity
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -36,6 +38,7 @@ import java.lang.reflect.Proxy
 import java.text.DateFormat
 import java.util.Date
 import java.util.IdentityHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
 
 internal data class AioHookState(
@@ -49,6 +52,10 @@ internal data class AioHookState(
     val listSubmitMethod: Method?,
     val listReadOnlyListMethod: Method?,
     val listRecyclerViewMethod: Method?,
+    val listOwnerField: Field?,
+    val listAdapterMethod: Method?,
+    val adapterDifferMethod: Method?,
+    val listCommitMethod: Method?,
     val aioMsgViewHolderClass: Class<*>,
     val iMsgItemClass: Class<*>,
     val watchMsgItemClass: Class<*>,
@@ -78,6 +85,12 @@ internal data class AioHookState(
     val repoReceiveMethod: Method?,
     val repoDeleteMethod: Method?,
     val repoUpdateMethod: Method?,
+    val repoContextField: Field?,
+    val aioParamMethod: Method?,
+    val aioSessionField: Field?,
+    val aioContactField: Field?,
+    val aioContactTypeField: Field?,
+    val aioContactIdField: Field?,
     val topGestureLayoutClass: Class<*>?,
     val topGestureInterceptMethod: Method?,
     val topGestureSetInterceptTouchFlagMethod: Method?,
@@ -140,6 +153,7 @@ internal data class AioHookState(
     val picFileNameGetter: Method,
     val watchPicThumbPathMethod: Method?,
     val watchPicOriginPathMethod: Method?,
+    val watchPicIsAnimatedMethod: Method?,
     val videoFileNameGetter: Method,
     val videoFilePathGetter: Method,
     val videoFileSizeGetter: Method,
@@ -169,6 +183,10 @@ internal data class AioHookState(
     val avatarRequestLoadUinMethod: Method?,
     val lifecycleScopeMethod: Method?
 ) {
+    private val marketEmotionPreview by lazy { AioMarketEmotionPreview(classLoader) }
+    private val favoriteEmotionDownload by lazy { AioFavoriteEmotionDownload(classLoader) }
+    private var marketEmotionRows = emptyMap<String, Any>()
+
     fun readPeerInfo(fragment: Any?): AioPeer? {
         if (fragment == null) return null
         return runCatching {
@@ -178,8 +196,8 @@ internal data class AioHookState(
             val chatType = arguments.getInt(KEY_CHAT_TYPE)
             val chatNick = arguments.getString(KEY_CHAT_NICK)?.takeIf { it.isNotBlank() }
             val chatUin =
-                arguments.getString(KEY_CHAT_UIN)?.toLongOrNull()
-                    ?: peerId.toLongOrNull()
+                arguments.getString(KEY_CHAT_UIN)?.toLongOrNull()?.takeIf { it > 0L }
+                    ?: peerId.toLongOrNull()?.takeIf { it > 0L }
                     ?: 0L
             AioPeer(
                 peerId = peerId,
@@ -189,6 +207,17 @@ internal data class AioHookState(
             )
         }.getOrNull()
     }
+
+    fun resolvePeerUin(peerId: String): Long? = runCatching {
+        val runtime = findHostRuntime(waitRuntime = false) ?: return null
+        val serviceClass = classLoader.findOptionalClass(CONTACT_RUNTIME_SERVICE_CLASS) ?: return null
+        val service = runtime.javaClass.getMethod(
+            "getRuntimeService", Class::class.java, String::class.java
+        ).invoke(runtime, serviceClass, "") ?: return null
+        val uin = serviceClass.getMethod("getUinByUid", String::class.java)
+            .invoke(service, peerId) as? Number
+        uin?.toLong()?.takeIf { it > 0L }
+    }.getOrNull()
 
     fun toPeerAvatar(peer: AioPeer, fragment: Any?): AvatarSpec? {
         if (peer.peerId.isBlank() && peer.chatUin <= 0L) return null
@@ -304,6 +333,52 @@ internal data class AioHookState(
         }
         return listRecyclerViewMethod?.invoke(operation) as? View
     }
+
+    private val listOwnerViewMethod = findMethodInHierarchy(absMsgListVBClass, "X")
+    private val scrollListMethod = listRecyclerViewMethod?.returnType?.let {
+        findMethodInHierarchy(it, "scrollToPosition", Integer.TYPE)
+    }
+    private val childAdapterPositionMethod = listRecyclerViewMethod?.returnType?.let {
+        findMethodInHierarchy(it, "getChildAdapterPosition", View::class.java)
+    }
+    private val childViewHolderMethod = listRecyclerViewMethod?.returnType?.let {
+        findMethodInHierarchy(it, "getChildViewHolder", View::class.java)
+    }
+
+    fun readListOwnerView(owner: Any?): View? = runCatching {
+        listOwnerViewMethod?.invoke(owner) as? View
+    }.getOrNull()
+
+    fun scrollListToPosition(listView: View, position: Int): Boolean = runCatching {
+        val method = scrollListMethod ?: return false
+        method.invoke(listView, position)
+        true
+    }.getOrDefault(false)
+
+    fun readChildAdapterPosition(listView: View, child: View): Int = runCatching {
+        (childAdapterPositionMethod?.invoke(listView, child) as? Int) ?: -1
+    }.getOrDefault(-1)
+
+    fun readChildMessageKey(listView: View, child: View): String? = runCatching {
+        messageKeyFromHolder(childViewHolderMethod?.invoke(listView, child))
+    }.getOrNull()
+
+    fun readListDiffer(operation: Any): Any? {
+        val listOwner = listOwnerField?.get(operation) ?: return null
+        val adapter = listAdapterMethod?.invoke(listOwner) ?: return null
+        return adapterDifferMethod?.invoke(adapter)
+    }
+
+    fun readRepoPeer(repo: Any): Pair<Int, String>? = runCatching {
+        val context = repoContextField?.get(repo) ?: return null
+        val param = aioParamMethod?.invoke(context) ?: return null
+        val session = aioSessionField?.get(param) ?: return null
+        val contact = aioContactField?.get(session) ?: return null
+        val chatType = aioContactTypeField?.getInt(contact) ?: return null
+        val peerId = (aioContactIdField?.get(contact) as? String)?.takeIf(String::isNotBlank)
+            ?: return null
+        chatType to peerId
+    }.getOrNull()
 
     fun isWatchAioListVb(value: Any?): Boolean {
         return value != null && watchAioListVbClass?.isInstance(value) == true
@@ -465,12 +540,22 @@ internal data class AioHookState(
             if (method.name == "onFetchFavEmojiListCallback") {
                 val result = (args?.getOrNull(0) as? Number)?.toInt() ?: -1
                 val rows = args?.getOrNull(2) as? Iterable<*>
+                val marketRows = mutableMapOf<String, Any>()
                 val items = if (result == 0) {
-                    rows?.mapNotNull(::toFavoriteEmotionItem).orEmpty()
+                    rows?.mapNotNull { row ->
+                        val item = toFavoriteEmotionItem(row) ?: return@mapNotNull null
+                        if (row != null && item.kind == AioEmotionKind.MarketFavorite) {
+                            marketRows[item.key] = row
+                        }
+                        item
+                    }.orEmpty()
                 } else {
                     emptyList()
                 }
-                AioRuntimeStore.mainHandler.post { onLoaded(items) }
+                AioRuntimeStore.mainHandler.post {
+                    marketEmotionRows = marketRows
+                    onLoaded(items)
+                }
             }
             null
         }
@@ -482,10 +567,10 @@ internal data class AioHookState(
                     return@Thread
                 }
             runCatching {
-                msgService.javaClass.methods.firstOrNull { method ->
+                val fetchMethod = msgService.javaClass.methods.firstOrNull { method ->
                     method.name == "fetchFavEmojiList" && method.parameterTypes.size == 5
-                }?.invoke(msgService, "", 1000, true, false, callback)
-                    ?: AioRuntimeStore.mainHandler.post { onLoaded(emptyList()) }
+                } ?: error("Missing favorite emoji list API")
+                fetchMethod.invoke(msgService, "", 1000, true, false, callback)
             }.onFailure {
                 AioRuntimeStore.mainHandler.post { onLoaded(emptyList()) }
             }
@@ -521,16 +606,22 @@ internal data class AioHookState(
         }
 
         runCatching {
-            msgService.javaClass.methods.firstOrNull { method ->
+            val fetchMethod = msgService.javaClass.methods.firstOrNull { method ->
                 method.name == "getHotPicInfoListSearchString" &&
                     method.parameterTypes.size == 6
-            }?.invoke(msgService, "", "", 10, 1, false, callback) ?: onLoaded(emptyList())
+            } ?: error("Missing hot emoji list API")
+            fetchMethod.invoke(msgService, "", "", 10, 1, false, callback)
         }.onFailure {
             onLoaded(emptyList())
         }
     }
 
     fun createEmotionPreviewView(context: Context, item: AioEmotionItem): View? {
+        if (item.kind == AioEmotionKind.MarketFavorite) {
+            val row = marketEmotionRows[item.key] ?: return null
+            val activity = context.findActivity() ?: return null
+            return marketEmotionPreview.createView(activity, row)
+        }
         if (item.kind != AioEmotionKind.System) return null
         return ImageView(context).apply {
             scaleType = ImageView.ScaleType.CENTER_INSIDE
@@ -547,26 +638,6 @@ internal data class AioHookState(
     fun getEmotionPreviewDrawable(item: AioEmotionItem): Drawable? {
         if (item.kind != AioEmotionKind.System) return null
         return loadSystemEmotionDrawable(item)
-    }
-
-    fun ensureEmotionPreview(item: AioEmotionItem, onLoaded: (AioEmotionItem) -> Unit) {
-        if (item.kind != AioEmotionKind.Favorite && item.kind != AioEmotionKind.Hot) return
-        val localPath = item.resultPath?.takeIf { it.isNotBlank() && File(it).isFile }
-            ?: item.localPath?.takeIf { it.isNotBlank() && File(it).isFile }
-        if (localPath != null) {
-            onLoaded(item.copy(localPath = localPath, resultPath = localPath))
-            return
-        }
-        val url = item.resultUrl?.takeIf { it.isNotBlank() } ?: item.remoteUrl?.takeIf { it.isNotBlank() }
-        val resId = item.resultResId?.takeIf { it.isNotBlank() }
-        val md5 = item.resultMd5?.takeIf { it.isNotBlank() }
-        if (url == null || resId == null || md5 == null) return
-        downloadRemoteEmotionPath(url, resId, md5) { path ->
-            if (path.isBlank()) return@downloadRemoteEmotionPath
-            AioRuntimeStore.mainHandler.post {
-                onLoaded(item.copy(localPath = path, resultPath = path))
-            }
-        }
     }
 
     fun sendEmotion(listVb: Any?, fragment: Any?, item: AioEmotionItem): Boolean {
@@ -592,7 +663,8 @@ internal data class AioHookState(
 
             AioEmotionKind.Favorite,
             AioEmotionKind.Hot -> {
-                sendPictureEmotion(hostVm, item)
+                val path = item.cachedEmotionPicturePath() ?: return false
+                sendPictureEmotionPath(hostVm, path)
             }
 
             AioEmotionKind.MarketFavorite -> {
@@ -687,21 +759,6 @@ internal data class AioHookState(
         }
     }
 
-    private fun sendPictureEmotion(hostVm: Any, item: AioEmotionItem): Boolean {
-        val localPath = item.resultPath?.takeIf { it.isNotBlank() }
-        if (localPath != null && File(localPath).isFile) {
-            return sendPictureEmotionPath(hostVm, localPath)
-        }
-
-        val url = item.resultUrl?.takeIf { it.isNotBlank() } ?: item.remoteUrl?.takeIf { it.isNotBlank() }
-        val resId = item.resultResId?.takeIf { it.isNotBlank() }
-        val md5 = item.resultMd5?.takeIf { it.isNotBlank() }
-        if (url == null || resId == null || md5 == null) {
-            return false
-        }
-        return scheduleRemoteEmotionDownload(hostVm, url, resId, md5)
-    }
-
     private fun sendPictureEmotionPath(hostVm: Any, path: String): Boolean {
         val element = runCatching {
             val msgUtilClass = classLoader.findOptionalClass(MSG_UTIL_CLASS) ?: return@runCatching null
@@ -720,78 +777,101 @@ internal data class AioHookState(
         return sendSingleElement(hostVm, element)
     }
 
-    private fun scheduleRemoteEmotionDownload(
-        hostVm: Any,
-        url: String,
-        resId: String,
-        md5: String
-    ): Boolean {
-        return runCatching {
-            downloadRemoteEmotionPath(url, resId, md5) { path ->
-                if (path.isNotBlank()) {
-                    AioRuntimeStore.mainHandler.post {
-                        sendPictureEmotionPath(hostVm, path)
+    fun downloadEmotionPicture(item: AioEmotionItem, onLoaded: (String?) -> Unit): Boolean {
+        val url = item.resultUrl?.takeIf(String::isNotBlank)
+            ?: item.remoteUrl?.takeIf(String::isNotBlank) ?: return false
+        if (item.kind == AioEmotionKind.Favorite) {
+            val cachePath = item.resultPath?.takeIf(String::isNotBlank) ?: item.localPath
+            val started = runCatching {
+                favoriteEmotionDownload.start(url, cachePath) { path ->
+                    val cachedPath = path ?: item.cachedEmotionPicturePath()
+                    if (cachedPath != null) {
+                        onLoaded(cachedPath)
+                    } else {
+                        val fallbackStarted = runCatching {
+                            downloadEmotionFromKernel(item, url, onLoaded)
+                        }.getOrDefault(false)
+                        if (!fallbackStarted) onLoaded(null)
                     }
                 }
-            }
-            true
-        }.getOrDefault(false)
+            }.isSuccess
+            if (started) return true
+        }
+        return downloadEmotionFromKernel(item, url, onLoaded)
     }
 
-    private fun downloadRemoteEmotionPath(
+    private fun downloadEmotionFromKernel(
+        item: AioEmotionItem,
         url: String,
-        resId: String,
-        md5: String,
-        onLoaded: (String) -> Unit
-    ) {
-        val listenerClass = classLoader.findOptionalClass(I_KERNEL_MSG_LISTENER_CLASS) ?: return
-        val paramsClass = classLoader.findOptionalClass(GPRO_EMOJI_DOWNLOAD_PARAMS_CLASS) ?: return
-        val params = paramsClass.getDeclaredConstructor(
-            String::class.java,
-            String::class.java,
-            String::class.java
-        ).apply { isAccessible = true }
-            .newInstance(url, resId, md5)
+        onLoaded: (String?) -> Unit
+    ): Boolean {
+        val resId = item.resultResId.orEmpty()
+        val md5 = item.resultMd5.orEmpty()
+        if (resId.isBlank() && md5.isBlank()) return false
+        val listenerClass = classLoader.findOptionalClass(I_KERNEL_MSG_LISTENER_CLASS) ?: return false
+        val paramsClass = classLoader.findOptionalClass(GPRO_EMOJI_DOWNLOAD_PARAMS_CLASS) ?: return false
+        val params = paramsClass.getConstructor(
+            String::class.java, String::class.java, String::class.java
+        ).newInstance(url, resId, md5)
+        val handler = AioRuntimeStore.mainHandler
+
         Thread({
-            runCatching {
-                val msgService = findMsgService(waitRuntime = true) ?: return@runCatching
-                var listener: Any? = null
-                listener = Proxy.newProxyInstance(
-                    classLoader,
-                    arrayOf(listenerClass)
-                ) { _, method, args ->
-                    if (method.name == "onEmojiDownloadComplete") {
-                        unregisterKernelMsgListener(msgService, listenerClass, listener)
-                        val path = args?.firstOrNull()
-                            ?.findFieldValue("path")
-                            ?.toString()
-                            .orEmpty()
-                        if (path.isNotBlank()) {
-                            onLoaded(path)
+            val service = findMsgService(waitRuntime = true)
+            val download = service?.javaClass?.methods?.firstOrNull { method ->
+                method.name == "downloadEmojiPic" && method.parameterTypes.size == 4
+            }
+            if (service == null || download == null) {
+                handler.post { onLoaded(null) }
+                return@Thread
+            }
+
+            val finished = AtomicBoolean()
+            lateinit var listener: Any
+            lateinit var timeout: Runnable
+            fun complete(path: String?) {
+                if (!finished.compareAndSet(false, true)) return
+                handler.removeCallbacks(timeout)
+                unregisterKernelMsgListener(service, listenerClass, listener)
+                handler.post { onLoaded(path.usableEmotionPicturePath() ?: item.cachedEmotionPicturePath()) }
+            }
+            timeout = Runnable { complete(null) }
+            listener = Proxy.newProxyInstance(classLoader, arrayOf(listenerClass)) { proxy, method, args ->
+                when (method.name) {
+                    "equals" -> proxy === args?.firstOrNull()
+                    "hashCode" -> System.identityHashCode(proxy)
+                    "toString" -> "EmotionDownloadListener"
+                    "onEmojiDownloadComplete" -> {
+                        val info = args?.firstOrNull()
+                        val replyResId = (info?.findFieldValue("resId") as? String).orEmpty()
+                        val replyMd5 = (info?.findFieldValue("md5") as? String).orEmpty()
+                        val resultPath = info?.findFieldValue("path") as? String
+                        val sameResId = resId.isNotBlank() && replyResId == resId
+                        val sameMd5 = md5.isNotBlank() && replyMd5.equals(md5, ignoreCase = true)
+                        val differentResId = resId.isNotBlank() && replyResId.isNotBlank() && !sameResId
+                        val differentMd5 = md5.isNotBlank() && replyMd5.isNotBlank() && !sameMd5
+                        val matches = (sameResId || sameMd5) && !differentResId && !differentMd5
+                        val matchesPath = !resultPath.isNullOrBlank() &&
+                            (resultPath == item.resultPath || resultPath == item.localPath)
+                        if (matches || matchesPath) {
+                            val success = (info?.findFieldValue("result") as? Number)?.toInt() == 0
+                            complete(resultPath.takeIf { success })
                         }
+                        null
                     }
-                    defaultInvocationReturn(method.returnType)
-                }
-                if (!registerKernelMsgListener(msgService, listenerClass, listener)) {
-                    return@runCatching
-                }
-                val paramsList = java.util.ArrayList<Any>(1).apply { add(params) }
-                val downloadMethod = msgService.javaClass.methods.firstOrNull { method ->
-                    method.name == "downloadEmojiPic" &&
-                        method.parameterTypes.size == 4
-                }
-                if (downloadMethod == null) {
-                    unregisterKernelMsgListener(msgService, listenerClass, listener)
-                    return@runCatching
-                }
-                runCatching {
-                    downloadMethod.invoke(msgService, 1, paramsList, 0, HashMap<Any, Any>())
-                }.onFailure {
-                    unregisterKernelMsgListener(msgService, listenerClass, listener)
-                    throw it
+                    else -> defaultInvocationReturn(method.returnType)
                 }
             }
+
+            handler.postDelayed(timeout, EMOTION_DOWNLOAD_TIMEOUT_MS)
+            if (!registerKernelMsgListener(service, listenerClass, listener)) {
+                complete(null)
+                return@Thread
+            }
+            runCatching {
+                download.invoke(service, 1, arrayListOf(params), 0, HashMap<Any, Any>())
+            }.onFailure { complete(null) }
         }, "QQR-EmotionDownload").start()
+        return true
     }
 
     private fun sendMarketEmotion(hostVm: Any, item: AioEmotionItem): Boolean {
@@ -848,7 +928,8 @@ internal data class AioHookState(
     private fun sendSingleElement(hostVm: Any, element: Any?): Boolean {
         if (element == null) return false
         val elements = java.util.ArrayList<Any>(1).apply { add(element) }
-        watchAioListVmSendElementsMethod?.invoke(hostVm, elements) ?: return false
+        val send = watchAioListVmSendElementsMethod ?: return false
+        send.invoke(hostVm, elements)
         return true
     }
 
@@ -1003,19 +1084,7 @@ internal data class AioHookState(
 
     private fun findMsgService(waitRuntime: Boolean): Any? {
         return runCatching {
-            val mobileQQClass = classLoader.findOptionalClass(MOBILE_QQ_CLASS) ?: return null
-            val mobileQQ = mobileQQClass.getDeclaredField("sMobileQQ")
-                .apply { isAccessible = true }
-                .get(null) ?: return null
-            val runtime = if (waitRuntime) {
-                mobileQQ.javaClass.methods.firstOrNull { method ->
-                    method.name == "waitAppRuntime" && method.parameterTypes.isEmpty()
-                }?.invoke(mobileQQ)
-            } else {
-                mobileQQ.javaClass.methods.firstOrNull { method ->
-                    method.name == "peekAppRuntime" && method.parameterTypes.isEmpty()
-                }?.invoke(mobileQQ)
-            } ?: return null
+            val runtime = findHostRuntime(waitRuntime) ?: return null
             val kernelServiceClass = classLoader.findOptionalClass(I_KERNEL_SERVICE_CLASS)
                 ?: return null
             val getRuntimeService = runtime.javaClass.methods.firstOrNull { method ->
@@ -1028,6 +1097,15 @@ internal data class AioHookState(
                 ?: return null
             kernelService.invokeNoArg("getMsgService")
         }.getOrNull()
+    }
+
+    private fun findHostRuntime(waitRuntime: Boolean): Any? {
+        val mobileQQClass = classLoader.findOptionalClass(MOBILE_QQ_CLASS) ?: return null
+        val mobileQQ = mobileQQClass.getDeclaredField("sMobileQQ")
+            .apply { isAccessible = true }
+            .get(null) ?: return null
+        val method = if (waitRuntime) "waitAppRuntime" else "peekAppRuntime"
+        return mobileQQ.invokeNoArg(method)
     }
 
     fun sendImage(peer: AioPeer, path: String): Boolean {
@@ -1565,8 +1643,11 @@ internal data class AioHookState(
                     val success = args.getOrNull(1) as? Boolean ?: false
                     val bundle = args.getOrNull(2) as? Bundle
                     val response = if (success && bundle != null) {
-                        val fromServiceMsg = bundle.getParcelable(FROM_SERVICE_MSG_EXTRA, fromServiceMsgClass)
-                            ?: bundle.getParcelable(FROM_SERVICE_MSG_EXTRA) as? Any
+                        val fromServiceMsg = BundleCompat.getParcelable(
+                            bundle,
+                            FROM_SERVICE_MSG_EXTRA,
+                            fromServiceMsgClass
+                        )
                         fromServiceMsg?.javaClass?.methods?.firstOrNull { inner ->
                             inner.name == "getWupBuffer" && inner.parameterTypes.isEmpty()
                         }?.invoke(fromServiceMsg) as? ByteArray
@@ -1955,8 +2036,10 @@ internal data class AioHookState(
     }
 
     private fun parsePic(pic: Any): AioMediaSpec {
-        val sourcePath = watchPicOriginPathMethod?.invokeStringOrNull(null, pic)
-            ?: picSourcePathGetter.invokeString(pic)?.takeIf { it.isNotBlank() }
+        val sourcePath = bestMediaCandidatePath(
+            watchPicOriginPathMethod?.invokeStringOrNull(null, pic),
+            picSourcePathGetter.invokeString(pic)
+        )
         val thumbPath = bestMediaCandidatePath(
             watchPicThumbPathMethod?.invokeStringOrNull(null, pic, PIC_THUMB_SIZE_SMALL),
             watchPicThumbPathMethod?.invokeStringOrNull(null, pic, PIC_THUMB_SIZE_ORIGIN),
@@ -1971,7 +2054,11 @@ internal data class AioHookState(
             playbackPath = bestMediaCandidatePath(sourcePath, thumbPath),
             width = picWidthGetter.invokeInt(pic),
             height = picHeightGetter.invokeInt(pic),
-            fileName = picFileNameGetter.invokeString(pic)
+            fileName = picFileNameGetter.invokeString(pic),
+            originalImagePath = sourcePath,
+            isAnimatedImage = runCatching {
+                watchPicIsAnimatedMethod?.invoke(null, pic) == true
+            }.getOrDefault(false)
         )
     }
 
@@ -2437,6 +2524,7 @@ internal data class AioHookState(
         private const val EMOTION_CATEGORY_SYSTEM = "system"
         private const val EMOTION_CATEGORY_BIG_SYSTEM = "big-system"
         private const val EMOTION_CATEGORY_HOT = "hot"
+        private const val EMOTION_DOWNLOAD_TIMEOUT_MS = 20_000L
         private const val SYSTEM_EMOTION_TYPE_FACE = 1
         private const val SYSTEM_EMOTION_TYPE_EMOJI = 2
         private val HIDDEN_BIG_STICKER_CODES = setOf(392, 393, 394)
@@ -2450,6 +2538,7 @@ internal data class AioHookState(
         private const val FROM_SERVICE_MSG_EXTRA = "FromServiceMsg"
         private const val Q_ROUTE_CLASS = "com.tencent.mobileqq.qroute.QRoute"
         private const val I_KERNEL_SERVICE_CLASS = "com.tencent.qqnt.kernel.api.IKernelService"
+        private const val CONTACT_RUNTIME_SERVICE_CLASS = "com.tencent.qqnt.watch.contact.api.IContactRuntimeService"
         private const val HOST_CONTACT_CLASS = "com.tencent.qqnt.kernel.nativeinterface.Contact"
         private const val HOST_MSG_SERVICE_API_CLASS = "com.tencent.qqnt.msg.api.IMsgService"
         private const val I_WATCH_QAV_FACADE_CLASS = "com.tencent.qqnt.watch.IWatchQavFacade"
@@ -2565,6 +2654,16 @@ internal data class AioHookState(
                 },
                 listReadOnlyListMethod = listUIOperationApiImplClass?.optionalMethod("m"),
                 listRecyclerViewMethod = listUIOperationApiImplClass?.optionalMethod("j"),
+                listOwnerField = listUIOperationApiImplClass?.let { findOptionalField(it, "b") },
+                listAdapterMethod = absMsgListVBClass.optionalMethod("T"),
+                adapterDifferMethod = absMsgListVBClass.optionalMethod("T")?.returnType?.optionalMethod("c"),
+                listCommitMethod = classLoader.findOptionalClass(
+                    "com.tencent.aio.part.root.panel.content.firstLevel.msglist.mvx.vb.ui.adapter.differ.DifferSubmitCallBack"
+                )?.let { callback ->
+                    classLoader.findOptionalClass(
+                        "com.tencent.aio.part.root.panel.content.firstLevel.msglist.mvx.vb.ui.adapter.differ.AutoCancelAsyncListDiffer"
+                    )?.optionalMethod("a", callback)
+                },
                 aioMsgViewHolderClass = aioMsgViewHolderClass,
                 iMsgItemClass = iMsgItemClass,
                 watchMsgItemClass = watchMsgItemClass,
@@ -2630,6 +2729,19 @@ internal data class AioHookState(
                 repoReceiveMethod = watchMsgListRepoClass?.optionalMethod("c", List::class.java),
                 repoDeleteMethod = watchMsgListRepoClass?.optionalMethod("d", List::class.java),
                 repoUpdateMethod = watchMsgListRepoClass?.optionalMethod("g", List::class.java),
+                repoContextField = classLoader.findOptionalClass(
+                    "com.tencent.aio.part.root.panel.content.firstLevel.msglist.mvx.data.MsgListRepo"
+                )?.let { findOptionalField(it, "h") },
+                aioParamMethod = classLoader.findOptionalClass("com.tencent.aio.api.runtime.AIOContext")
+                    ?.optionalMethod("f"),
+                aioSessionField = classLoader.findOptionalClass("com.tencent.aio.data.AIOParam")
+                    ?.let { findOptionalField(it, "b") },
+                aioContactField = classLoader.findOptionalClass("com.tencent.aio.data.AIOSession")
+                    ?.let { findOptionalField(it, "b") },
+                aioContactTypeField = classLoader.findOptionalClass("com.tencent.aio.data.AIOContact")
+                    ?.let { findOptionalField(it, "b") },
+                aioContactIdField = classLoader.findOptionalClass("com.tencent.aio.data.AIOContact")
+                    ?.let { findOptionalField(it, "c") },
                 topGestureLayoutClass = topGestureLayoutClass,
                 topGestureInterceptMethod = topGestureLayoutClass?.optionalMethod(
                     "onInterceptTouchEvent",
@@ -2705,6 +2817,7 @@ internal data class AioHookState(
                     "D0",
                     picElementClass
                 ),
+                watchPicIsAnimatedMethod = watchPicElementExtClass?.optionalMethod("m1", picElementClass),
                 videoFileNameGetter = videoElementClass.requiredMethod("getFileName"),
                 videoFilePathGetter = videoElementClass.requiredMethod("getFilePath"),
                 videoFileSizeGetter = videoElementClass.requiredMethod("getFileSize"),
@@ -2846,6 +2959,15 @@ private fun Any?.isAdminRole(): Boolean {
         is Enum<*> -> name.contains("ADMIN", ignoreCase = true)
         else -> toString().contains("admin", ignoreCase = true) || toString().contains("管理员")
     }
+}
+
+internal fun AioEmotionItem.cachedEmotionPicturePath(): String? =
+    resultPath.usableEmotionPicturePath() ?: localPath.usableEmotionPicturePath()
+
+internal fun String?.usableEmotionPicturePath(): String? {
+    val path = this?.trim()?.removePrefix("file://")?.takeIf(String::isNotBlank) ?: return null
+    val file = File(path)
+    return path.takeIf { file.isFile && file.length() > 0 }
 }
 
 private enum class BadgeType {

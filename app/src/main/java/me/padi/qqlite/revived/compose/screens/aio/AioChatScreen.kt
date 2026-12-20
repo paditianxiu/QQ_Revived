@@ -64,6 +64,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -72,6 +73,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -109,6 +111,7 @@ import com.github.panpf.zoomimage.CoilZoomAsyncImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import me.padi.qqlite.revived.compose.component.state.AppLoadingIndicator
 import me.padi.qqlite.revived.compose.theme.ApplyTransparentSystemBars
 import me.padi.qqlite.revived.compose.theme.RevivedTheme
 import me.padi.qqlite.revived.shared.model.aio.AioEmotionCategory
@@ -131,7 +134,6 @@ import top.yukonga.miuix.kmp.basic.DropdownImpl
 import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
-import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.ListPopupColumn
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.TabRowWithContour
@@ -185,6 +187,7 @@ internal fun AioChatScreen(controller: AioUiController) {
         Scaffold(topBar = {
             AioTopBar(
                 peer = uiState.peer,
+                resolvedPeerNumber = uiState.peerNumber,
                 avatar = uiState.peerAvatar,
                 controller = controller,
                 windowInfo = windowInfo,
@@ -221,10 +224,7 @@ internal fun AioChatScreen(controller: AioUiController) {
                         initialFirstVisibleMessageOffset = uiState.firstVisibleMessageOffset,
                         controller = controller,
                         onPreviewMessage = { previewMessage = it },
-                        onLongPressMessage = { message, anchor ->
-                            controller.rememberLongPressAnchor(anchor)
-                            controller.longClickMessage(message)
-                        },
+                        onLongPressMessage = controller::longClickMessage,
                         windowInfo = windowInfo,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -243,8 +243,7 @@ internal fun AioChatScreen(controller: AioUiController) {
             onDismissRequest = { showEmojiSheet = false },
             windowInfo = windowInfo,
             onEmotionClick = { item ->
-                controller.clickEmotion(item)
-                showEmojiSheet = false
+                if (controller.clickEmotion(item)) showEmojiSheet = false
             })
         PbSendDialog(
             show = showPbDialog,
@@ -271,11 +270,20 @@ internal fun AioChatScreen(controller: AioUiController) {
 @Composable
 private fun AioTopBar(
     peer: AioPeer,
+    resolvedPeerNumber: Long?,
     avatar: AvatarSpec?,
     controller: AioUiController,
     windowInfo: AioWindowInfo,
     backdrop: Backdrop,
 ) {
+    val isPrivateChat = peer.chatType == 1
+    val peerNumber = peer.chatUin.takeIf { it > 0L } ?: resolvedPeerNumber
+    val subtitle = if (isPrivateChat) peerNumber?.toString() else peer.peerId
+    val title = if (isPrivateChat) {
+        peer.chatNick?.takeIf { it.isNotBlank() } ?: "聊天"
+    } else {
+        peer.displayName
+    }
     val topBarSurfaceColor = MiuixTheme.colorScheme.surface
     Column(
         modifier = Modifier
@@ -327,19 +335,18 @@ private fun AioTopBar(
                 }
                 Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .clickable(onClick = controller::openPeerPanel),
+                        .weight(1f),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     AioAvatar(
                         controller = controller,
                         spec = avatar,
-                        fallback = peer.displayName.take(1),
+                        fallback = title.take(1),
                         size = 38
                     )
                     Spacer(modifier = Modifier.width(9.dp))
                     AnimatedContent(
-                        targetState = peer.displayName,
+                        targetState = title,
                         transitionSpec = {
                             fadeIn(animationSpec = tween(150)) togetherWith fadeOut(
                                 animationSpec = tween(90)
@@ -359,13 +366,15 @@ private fun AioTopBar(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                text = peer.peerId,
-                                style = MiuixTheme.textStyles.body2,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (!subtitle.isNullOrBlank()) {
+                                Text(
+                                    text = subtitle,
+                                    style = MiuixTheme.textStyles.body2,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -610,9 +619,7 @@ private fun LoadOlderIndicator(loading: Boolean) {
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                InfiniteProgressIndicator(
-                    modifier = Modifier.size(18.dp), color = MiuixTheme.colorScheme.primary
-                )
+                AppLoadingIndicator(Modifier.size(18.dp))
                 Text(
                     text = "加载更早消息",
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
@@ -817,6 +824,20 @@ private fun MessageBubble(
     }
 
     var bubblePositionInWindow by remember(message.key) { mutableStateOf(Offset.Zero) }
+    val onTap by rememberUpdatedState {
+        controller.clickMessage(message) {
+            if (message.media.displayPathForImagePreview() != null) onPreviewMessage(message)
+        }
+    }
+    val onLongPress by rememberUpdatedState { pressOffset: Offset ->
+        onLongPressMessage(
+            message,
+            IntOffset(
+                x = (bubblePositionInWindow.x + pressOffset.x).roundToInt(),
+                y = (bubblePositionInWindow.y + pressOffset.y).roundToInt()
+            )
+        )
+    }
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
@@ -824,22 +845,7 @@ private fun MessageBubble(
             .onGloballyPositioned { coordinates ->
                 bubblePositionInWindow = coordinates.positionInWindow()
             }
-            .pointerInput(message.key, bubblePositionInWindow) {
-                detectTapGestures(onTap = {
-                    when (message.renderKind) {
-                        AioMessageKind.Image, AioMessageKind.Giphy -> controller.clickMessage(message)
-
-                        else -> controller.clickMessage(message)
-                    }
-                }, onLongPress = { pressOffset ->
-                    onLongPressMessage(
-                        message, IntOffset(
-                            x = (bubblePositionInWindow.x + pressOffset.x).roundToInt(),
-                            y = (bubblePositionInWindow.y + pressOffset.y).roundToInt()
-                        )
-                    )
-                })
-            }) {
+    ) {
         Column(modifier = Modifier.padding(10.dp)) {
             when (message.renderKind) {
                 AioMessageKind.Text -> TextMessageContent(message, contentColor)
@@ -870,6 +876,11 @@ private fun MessageBubble(
                 AioMessageKind.Tip -> TextMessageContent(message, contentColor)
             }
         }
+        Box(
+            modifier = Modifier.matchParentSize().pointerInput(message.key) {
+                detectTapGestures(onTap = { onTap() }, onLongPress = { onLongPress(it) })
+            }
+        )
     }
 }
 
@@ -926,30 +937,43 @@ private fun ImageMessageContent(
     contentColor: Color
 ) {
     val media = message.media
-    val preferInlineHighQuality = media.shouldPreferInlineHighQualityImage()
-    if (preferInlineHighQuality) {
+    val animationSources = remember(message.renderKind, media, renderRevision) {
+        media.inlineAnimationSources(message.renderKind)
+    }
+    var animationSourceIndex by remember(animationSources) { mutableIntStateOf(0) }
+    val animationSource = animationSources.getOrNull(animationSourceIndex)
+    val frameModifier = Modifier
+        .fillMaxWidth()
+        .aspectRatio(resolveAspectRatio(media, 4f / 3f))
+    if (animationSource != null) {
+        AioAnimatedImage(
+            source = animationSource,
+            modifier = frameModifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(MiuixTheme.colorScheme.secondaryContainer),
+            onError = { animationSourceIndex += 1 }
+        )
+    } else if (animationSources.isEmpty() && media.shouldPreferInlineHighQualityImage()) {
         ImagePreviewFrame(
             message = message,
-            media = media,
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(resolveAspectRatio(media, 4f / 3f))
+            source = media.displayPathForImagePreview(),
+            modifier = frameModifier
         )
     } else {
         HostMessagePreview(
             message = message,
             renderRevision = renderRevision,
             controller = controller,
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(resolveAspectRatio(media, 4f / 3f))
+            modifier = frameModifier
         ) {
             ImagePreviewFrame(
                 message = message,
-                media = media,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(resolveAspectRatio(media, 4f / 3f))
+                source = if (animationSources.isEmpty()) {
+                    media.displayPathForImagePreview()
+                } else {
+                    media.displayPathForPreview()
+                },
+                modifier = frameModifier
             )
         }
     }
@@ -1157,7 +1181,7 @@ private fun AioImagePreviewContent(message: AioMessage, media: AioMediaSpec) {
             }
 
             else -> {
-                InfiniteProgressIndicator(
+                AppLoadingIndicator(
                     modifier = Modifier.size(28.dp), color = Color.White
                 )
             }
@@ -1522,7 +1546,7 @@ private fun FileMessageContent(message: AioMessage, contentColor: Color) {
 
 @Composable
 private fun ImagePreviewFrame(
-    message: AioMessage, media: AioMediaSpec?, modifier: Modifier = Modifier
+    message: AioMessage, source: String?, modifier: Modifier = Modifier
 ) {
     Box(
         modifier = modifier
@@ -1530,7 +1554,6 @@ private fun ImagePreviewFrame(
             .background(MiuixTheme.colorScheme.secondaryContainer),
         contentAlignment = Alignment.Center
     ) {
-        val source = media.displayPathForImagePreview()
         if (!source.isNullOrBlank()) {
             AsyncImage(
                 model = rememberAioImageRequest(source, "message-image:${message.key}"),
@@ -2028,6 +2051,22 @@ private fun AioEmojiCategoryItem(
                 )
             }
 
+            item.kind == AioEmotionKind.MarketFavorite -> {
+                val color = MiuixTheme.colorScheme.onSurface
+                AndroidView(
+                    factory = { context ->
+                        controller.createEmotionPreviewView(context, item)
+                            ?: android.widget.TextView(context).apply {
+                                text = "商"
+                                textSize = 22f
+                                gravity = android.view.Gravity.CENTER
+                                setTextColor(color.toArgb())
+                            }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
             item.displayPathForPreview() != null -> {
                 AsyncImage(
                     model = rememberAioImageRequest(
@@ -2071,9 +2110,7 @@ private fun AioEmotionSheetState(
         verticalArrangement = Arrangement.Center
     ) {
         if (loading) {
-            InfiniteProgressIndicator(
-                modifier = Modifier.size(22.dp), color = MiuixTheme.colorScheme.primary
-            )
+            AppLoadingIndicator(Modifier.size(24.dp))
         }
         Text(
             text = text,
@@ -2136,9 +2173,7 @@ private fun AioLoading() {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        InfiniteProgressIndicator(
-            modifier = Modifier.size(28.dp), color = MiuixTheme.colorScheme.primary
-        )
+        AppLoadingIndicator()
         Text(
             text = "正在加载聊天",
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
@@ -2275,6 +2310,45 @@ private fun AioMediaSpec?.displayPathForImagePreview(): String? {
     previewPath.takeUsableMediaPath()?.let { return it }
     remoteUrl.takeUsableRemoteUrl()?.let { return it }
     return null
+}
+
+private fun AioMediaSpec?.inlineAnimationSources(kind: AioMessageKind): List<String> {
+    if (this == null) return emptyList()
+    val paths = listOf(originalImagePath, playbackPath, localPath, remoteUrl, previewPath)
+    if (kind != AioMessageKind.Giphy && !isAnimatedImage &&
+        (paths + fileName).none { it.hasAnimatedImageExtension() }
+    ) {
+        return emptyList()
+    }
+    return listOfNotNull(
+        originalImagePath.takeUsableAnimationPath(),
+        remoteUrl.takeUsableRemoteUrl(),
+        playbackPath.takeUsableAnimationPath(),
+        localPath.takeUsableAnimationPath(),
+        previewPath?.takeIf { it.hasAnimatedImageExtension() }.takeUsableAnimationPath()
+    ).distinct()
+}
+
+private fun String?.hasAnimatedImageExtension(): Boolean {
+    val path = this?.substringBefore('?')?.substringBefore('#') ?: return false
+    return path.endsWith(".gif", ignoreCase = true) || path.endsWith(".webp", ignoreCase = true)
+}
+
+private fun String?.takeUsableAnimationPath(): String? {
+    val path = this?.trim()?.takeIf(String::isNotBlank) ?: return null
+    return when {
+        path.startsWith("//") -> path.takeUsableRemoteUrl()
+        path.startsWith('/') -> {
+            val file = File(path)
+            path.takeIf { file.isFile && file.length() > 0L }
+        }
+        path.startsWith("file://", ignoreCase = true) -> {
+            val file = Uri.parse(path).path?.let(::File)
+            path.takeIf { file != null && file.isFile && file.length() > 0L }
+        }
+        path.startsWith("content://", ignoreCase = true) -> path
+        else -> path.takeUsableRemoteUrl()
+    }
 }
 
 private fun AioMediaSpec?.shouldPreferInlineHighQualityImage(): Boolean {

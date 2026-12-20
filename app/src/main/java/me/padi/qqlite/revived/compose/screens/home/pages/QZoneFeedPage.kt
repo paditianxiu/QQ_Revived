@@ -1,5 +1,7 @@
 package me.padi.qqlite.revived.compose.screens.home.pages
 
+import android.text.format.DateUtils
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
@@ -18,15 +20,19 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DynamicFeed
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -35,15 +41,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImagePainter
-import coil3.compose.SubcomposeAsyncImage
-import coil3.compose.SubcomposeAsyncImageContent
+import coil3.compose.AsyncImage
 import me.padi.qqlite.revived.compose.component.avatar.HostAvatar
 import me.padi.qqlite.revived.compose.component.avatar.ImageLoadingIndicator
 import me.padi.qqlite.revived.compose.component.avatar.rememberImageRequest
@@ -52,25 +62,25 @@ import me.padi.qqlite.revived.shared.model.home.HomeWindowInfo
 import me.padi.qqlite.revived.shared.model.home.HomeUiState
 import me.padi.qqlite.revived.shared.model.home.PictureSpec
 import me.padi.qqlite.revived.shared.model.home.QZoneFeedRow
-import kotlinx.coroutines.delay
+import me.padi.qqlite.revived.shared.model.home.QZoneVideoSpec
 import kotlinx.coroutines.flow.distinctUntilChanged
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.window.WindowBottomSheet
-
-private const val QZONE_SHEET_IMAGE_PAGE_SIZE = 18
 
 @Composable
 internal fun QZoneFeedPage(
     controller: HomeUiController,
     uiState: HomeUiState,
     windowInfo: HomeWindowInfo,
+    barPadding: PaddingValues,
 ) {
     val rows = uiState.qzoneFeeds
     if (rows.isEmpty()) {
@@ -95,7 +105,10 @@ internal fun QZoneFeedPage(
             .fillMaxSize()
             .overScrollVertical(),
         state = listState,
-        contentPadding = PaddingValues(bottom = 16.dp),
+        contentPadding = PaddingValues(
+            top = barPadding.calculateTopPadding() + 16.dp,
+            bottom = barPadding.calculateBottomPadding() + 16.dp
+        ),
         verticalArrangement = Arrangement.spacedBy(windowInfo.listItemSpacing)
     ) {
         item(key = "qzone-top-spacer") {
@@ -120,7 +133,6 @@ private fun QZoneFeedCard(
         pressFeedbackType = PressFeedbackType.Sink,
         showIndication = true,
         onClick = { controller.clickQZone(row, null) },
-        onLongPress = { controller.clickQZone(row, null) },
         colors = CardDefaults.defaultColors(
             color = MiuixTheme.colorScheme.surfaceVariant,
             contentColor = MiuixTheme.colorScheme.onSurface
@@ -162,25 +174,32 @@ private fun QZoneFeedCard(
                     modifier = Modifier.padding(top = 10.dp)
                 )
             }
-            if (row.pictures.isNotEmpty()) {
-                QZonePictures(row.pictures, row.totalPictureCount)
+            if (row.pictures.isNotEmpty() || row.totalPictureCount > 0) {
+                QZonePictures(row)
+            }
+            row.video?.let { video ->
+                QZoneVideoPreview(controller, row, video)
             }
         }
     }
 }
 
 @Composable
-private fun QZonePictures(
-    pictures: List<PictureSpec>,
-    totalPictureCount: Int
-) {
-    val visiblePictures = remember(pictures) { pictures.distinctBy { it.value } }
-    var showBottomSheet by remember { mutableStateOf(false) }
-    val gridPictures = remember(visiblePictures) { visiblePictures.take(9) }
-    val declaredPictureCount = maxOf(totalPictureCount, visiblePictures.size)
+private fun QZonePictures(row: QZoneFeedRow) {
+    val pictures = row.pictures
+    val declaredPictureCount = maxOf(row.totalPictureCount, pictures.size)
+    val gridPictures = remember(pictures) { pictures.take(9) }
     val remainingCount = (declaredPictureCount - gridPictures.size).coerceAtLeast(0)
+    val gridState = rememberLazyGridState()
+    var showBottomSheet by remember(row.key) { mutableStateOf(false) }
 
-    Column(
+    if (gridPictures.isEmpty()) {
+        TextButton(
+            text = "查看全部图片",
+            onClick = { showBottomSheet = true },
+            modifier = Modifier.padding(top = 10.dp)
+        )
+    } else Column(
         modifier = Modifier
             .padding(top = 10.dp)
             .fillMaxWidth(),
@@ -239,8 +258,9 @@ private fun QZonePictures(
         onDismissRequest = { showBottomSheet = false }
     ) {
         QZonePictureSheetContent(
-            pictures = visiblePictures,
-            show = showBottomSheet
+            pictures = pictures,
+            gridState = gridState,
+            totalPictureCount = declaredPictureCount
         )
     }
 }
@@ -248,28 +268,9 @@ private fun QZonePictures(
 @Composable
 private fun QZonePictureSheetContent(
     pictures: List<PictureSpec>,
-    show: Boolean
+    gridState: LazyGridState,
+    totalPictureCount: Int
 ) {
-    val gridState = rememberLazyGridState()
-    var loadedCount by remember(pictures, show) {
-        mutableIntStateOf(minOf(QZONE_SHEET_IMAGE_PAGE_SIZE, pictures.size))
-    }
-    val loadedPictures = remember(pictures, loadedCount) {
-        pictures.take(loadedCount.coerceAtMost(pictures.size))
-    }
-    val hasMoreLocalPictures = loadedCount < pictures.size
-
-    LaunchedEffect(gridState, pictures.size, loadedCount, show) {
-        if (!show || !hasMoreLocalPictures) return@LaunchedEffect
-        snapshotFlow {
-            gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-        }.distinctUntilChanged().collect { lastVisibleIndex ->
-            if (lastVisibleIndex >= loadedPictures.lastIndex - 6) {
-                loadedCount = minOf(loadedCount + QZONE_SHEET_IMAGE_PAGE_SIZE, pictures.size)
-            }
-        }
-    }
-
     LazyVerticalGrid(
         columns = GridCells.Fixed(3),
         state = gridState,
@@ -281,7 +282,7 @@ private fun QZonePictureSheetContent(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(bottom = 12.dp)
     ) {
-        gridItems(loadedPictures, key = { it.value }) { picture ->
+        gridItemsIndexed(pictures, key = { index, picture -> "$index:${picture.value}" }) { _, picture ->
             QZonePictureThumb(
                 picture = picture,
                 modifier = Modifier.aspectRatio(1f),
@@ -289,29 +290,16 @@ private fun QZonePictureSheetContent(
                 onClick = null
             )
         }
-        if (hasMoreLocalPictures) {
+        if (pictures.size < totalPictureCount) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                QZonePictureSheetFooter()
+                Text(
+                    text = "已显示 ${pictures.size} / $totalPictureCount 张",
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                    textAlign = TextAlign.Center,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                )
             }
         }
-    }
-}
-
-@Composable
-private fun QZonePictureSheetFooter() {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 10.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        ImageLoadingIndicator()
-        Text(
-            text = "加载更多图片",
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            modifier = Modifier.padding(start = 8.dp)
-        )
     }
 }
 
@@ -323,48 +311,13 @@ private fun QZonePictureThumb(
     onClick: (() -> Unit)?
 ) {
     val content: @Composable () -> Unit = {
-        var retryVersion by remember(picture.value) { mutableIntStateOf(0) }
-        val request = rememberImageRequest(
-            value = picture.value,
-            cacheKeyPrefix = "qzone-picture",
-            requestVersion = retryVersion
-        )
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MiuixTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center
         ) {
-            SubcomposeAsyncImage(
-                model = request,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            ) {
-                val imageState by painter.state.collectAsState()
-                when (imageState) {
-                    is AsyncImagePainter.State.Success -> SubcomposeAsyncImageContent()
-                    is AsyncImagePainter.State.Loading -> Box(
-                        modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center
-                    ) {
-                        ImageLoadingIndicator()
-                    }
-
-                    else -> {
-                        LaunchedEffect(picture.value, retryVersion) {
-                            if (retryVersion < 2) {
-                                delay(450L)
-                                retryVersion += 1
-                            }
-                        }
-                        Icon(
-                            Icons.Filled.Image,
-                            contentDescription = null,
-                            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                        )
-                    }
-                }
-            }
+            QZoneMediaImage(picture, Icons.Filled.Image)
             if (remainingCount > 0) {
                 Box(
                     modifier = Modifier
@@ -409,4 +362,87 @@ private fun QZonePictureThumb(
     }
 }
 
+@Composable
+private fun QZoneVideoPreview(
+    controller: HomeUiController,
+    row: QZoneFeedRow,
+    video: QZoneVideoSpec
+) {
+    val anchor = LocalView.current
+    Card(
+        modifier = Modifier
+            .padding(top = 10.dp)
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .semantics { contentDescription = "播放视频" },
+        insideMargin = PaddingValues(0.dp),
+        pressFeedbackType = PressFeedbackType.Sink,
+        showIndication = true,
+        onClick = {
+            if (!controller.openQZoneVideo(row, anchor)) {
+                Toast.makeText(anchor.context, "暂时无法播放视频", Toast.LENGTH_SHORT).show()
+            }
+        },
+        colors = CardDefaults.defaultColors(color = MiuixTheme.colorScheme.surface)
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            QZoneMediaImage(video.cover, Icons.Filled.Videocam)
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.58f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White)
+            }
+            video.durationSeconds?.takeIf { it > 0 }?.let { seconds ->
+                Text(
+                    text = DateUtils.formatElapsedTime(seconds.toLong()),
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .background(Color.Black.copy(alpha = 0.66f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QZoneMediaImage(picture: PictureSpec?, placeholderIcon: ImageVector) {
+    val sources = remember(picture) {
+        picture?.let { (listOf(it.value) + it.alternateValues).filter(String::isNotBlank).distinct() }
+            .orEmpty()
+    }
+    var sourceIndex by remember(sources) { mutableIntStateOf(0) }
+    val source = sources.getOrNull(sourceIndex)
+    val request = rememberImageRequest(value = source, cacheKeyPrefix = "qzone-picture")
+    var loaded by remember(request) { mutableStateOf(false) }
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        if (request == null) {
+            Icon(
+                placeholderIcon,
+                contentDescription = null,
+                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary
+            )
+        } else {
+            if (!loaded) ImageLoadingIndicator()
+            AsyncImage(
+                model = request,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                onSuccess = { loaded = true },
+                onError = { sourceIndex += 1 },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
 

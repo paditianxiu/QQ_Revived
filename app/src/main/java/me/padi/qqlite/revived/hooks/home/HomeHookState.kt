@@ -30,16 +30,13 @@ internal data class HomeHookState(
     val recyclerViewHolderClass: Class<*>,
     val mainFragmentClass: Class<*>,
     val mainViewPagerField: Field?,
-    val recentItemBuilderClass: Class<*>,
     val recentItemClass: Class<*>,
-    val baseChatHolderClass: Class<*>,
     val recentClickListener: Any?,
     val recentClickMethod: Method?,
     val recentLongClickMethod: Method?,
     val contactAdapterClass: Class<*>,
     val contactAdapterFragmentField: Field?,
     val contactUseClickConstructor: Constructor<*>?,
-    val contactExtClickConstructor: Constructor<*>?,
     val contactSendIntentMethod: Method?,
     val contactBaseItemClass: Class<*>,
     val selfFragmentClass: Class<*>,
@@ -70,7 +67,7 @@ internal data class HomeHookState(
     val lifecycleScopeMethod: Method?,
     val selfProfileServiceClass: Class<*>
 ) {
-    fun toRecentRow(item: Any, fragment: Any?, orderHint: Int = Int.MAX_VALUE): RecentRow {
+    fun toRecentRow(item: Any, fragment: Any?): RecentRow {
         val title = item.findFieldValue("n")?.findFieldValue("d")?.toString().orEmpty()
         val summary = item.findFieldValue("p")?.findFieldValue("e")?.toString().orEmpty()
         val chatType = (item.findFieldValue("k") as? Number)?.toInt() ?: 0
@@ -82,8 +79,6 @@ internal data class HomeHookState(
             title = title.ifBlank { item.toString() },
             summary = summary,
             time = item.findFieldValue("o")?.toString().orEmpty(),
-            sortTime = item.extractRecentSortTime(),
-            orderHint = orderHint,
             unread = (item.findFieldValue("q")?.findFieldValue("b") as? Number)?.toLong() ?: 0L,
             pinned = item.findFieldValue("s") as? Boolean == true,
             avatar = AvatarSpec(chatType, chatUid, avatarUin, WeakReference(fragment)),
@@ -108,7 +103,6 @@ internal data class HomeHookState(
             title = title.ifBlank { type },
             type = type,
             unread = (item.invokeNoArg("c") as? Number)?.toInt() ?: 0,
-            hasExtIcon = (item.invokeNoArg("a") as? Number)?.toInt() != -1,
             avatar = item.toContactAvatarSpec(fragment),
             rawItem = item,
             fragmentRef = WeakReference(fragment)
@@ -117,6 +111,8 @@ internal data class HomeHookState(
 
     fun toQZoneFeedRow(feed: Any, fragment: Any?, index: Int): QZoneFeedRow {
         val user = feed.extractQZoneUser()
+        val pictureInfo = feed.invokeNoArg("getPictureInfo")
+            ?: feed.invokeNoArg("getOriginalInfo")?.invokeNoArg("getPictureInfo")
         val commInfo = feed.invokeNoArg("getFeedCommInfo")
         val content =
             feed.invokeNoArg("getCellSummaryV2")?.findFieldValue("summary")?.toString()
@@ -138,11 +134,12 @@ internal data class HomeHookState(
                 uin,
                 WeakReference(fragment),
                 user?.qZoneAvatarUrl()?.takeIf { uid.isBlank() && uin <= 0L }),
-            pictures = feed.extractPictures(),
-            totalPictureCount = feed.extractPictureCount(),
+            pictures = pictureInfo?.extractPictures().orEmpty(),
+            totalPictureCount = pictureInfo?.extractPictureCount() ?: 0,
             rawFeed = feed,
             fragmentRef = WeakReference(fragment),
-            index = index
+            index = index,
+            video = feed.extractQZoneVideo()
         )
     }
 
@@ -150,66 +147,6 @@ internal data class HomeHookState(
         val cellUserInfo = invokeNoArg("getCellUserInfo") ?: findFieldValue("cellUserInfo")
         return cellUserInfo?.invokeNoArg("getUserV2") ?: cellUserInfo?.findFieldValue("user")
         ?: invokeNoArg("getUser")
-    }
-
-    private fun Any.extractRecentSortTime(): Long {
-        val originData = invokeNoArg("getOriginData") ?: findFieldValue("i")
-        listOf(
-            originData?.invokeNoArg("getSortField"),
-            originData?.findFieldValue("sortField"),
-            originData?.invokeNoArg("getMsgTime"),
-            originData?.findFieldValue("msgTime"),
-            originData?.invokeNoArg("getDraftTime"),
-            originData?.findFieldValue("draftTime"),
-            originData?.invokeNoArg("getTopFlagTime"),
-            originData?.findFieldValue("topFlagTime")
-        ).firstNotNullOfOrNull { it.toEpochMillisOrNull() }?.let { return it }
-
-        val directCandidates = listOf(
-            invokeNoArg("getTimeStamp"),
-            invokeNoArg("getTimestamp"),
-            invokeNoArg("getSortTime"),
-            invokeNoArg("getLastMsgTime"),
-            invokeNoArg("getLastTime"),
-            invokeNoArg("getTime"),
-            findFieldValue("timestamp"),
-            findFieldValue("timeStamp"),
-            findFieldValue("sortTime"),
-            findFieldValue("lastMsgTime"),
-            findFieldValue("lastTime"),
-            findFieldValue("m"),
-            findFieldValue("r"),
-            findFieldValue("t")
-        )
-        directCandidates.firstNotNullOfOrNull { it.toEpochMillisOrNull() }?.let { return it }
-
-        val nestedCandidates = listOf(
-            findFieldValue("n"),
-            findFieldValue("p"),
-            findFieldValue("q"),
-            findFieldValue("commInfo"),
-            invokeNoArg("getCommInfo")
-        )
-        nestedCandidates.firstNotNullOfOrNull { nested ->
-            nested?.let {
-                listOf(
-                    it.invokeNoArg("getTimeStamp"),
-                    it.invokeNoArg("getTimestamp"),
-                    it.invokeNoArg("getSortTime"),
-                    it.invokeNoArg("getLastMsgTime"),
-                    it.invokeNoArg("getTime"),
-                    it.findFieldValue("timestamp"),
-                    it.findFieldValue("timeStamp"),
-                    it.findFieldValue("sortTime"),
-                    it.findFieldValue("lastMsgTime"),
-                    it.findFieldValue("time"),
-                    it.findFieldValue("a"),
-                    it.findFieldValue("b")
-                ).firstNotNullOfOrNull { value -> value.toEpochMillisOrNull() }
-            }
-        }?.let { return it }
-
-        return 0L
     }
 
     private fun Any.qZoneAvatarUrl(): String? {
@@ -315,43 +252,38 @@ internal data class HomeHookState(
     }
 
     private fun Any.extractPictures(): List<PictureSpec> {
-        val pictureInfo = invokeNoArg("getPictureInfo") ?: return emptyList()
-        val pics = pictureInfo.findFieldValue("pics") as? List<*> ?: return emptyList()
+        val pics = findFieldValue("pics") as? List<*> ?: return emptyList()
         return pics.mapNotNull { item ->
             item ?: return@mapNotNull null
-            val local = item.findFieldValue("localFileUrl")?.toString()
-                ?.takeIf { it.isNotBlank() && File(it).exists() }.orEmpty()
-            val url = item.preferredPictureUrl()
-            val resolved = local.takeIf { it.isNotBlank() } ?: url?.value
-            resolved?.let {
-                PictureSpec(
-                    value = it,
-                    isLocalFile = local.isNotBlank(),
-                    width = url?.width ?: 0,
-                    height = url?.height ?: 0
-                )
-            }
+            val local = (item.findFieldValue("localFileUrl") as? String)
+                ?.takeIf { it.isNotBlank() && File(it).isFile }
+            val urls = item.pictureUrlCandidates()
+            val urlsByValue = urls.mapNotNull { it.value.normalizedImageValue() }.distinct()
+            val available = listOfNotNull(local) + urlsByValue
+            val first = available.firstOrNull() ?: return@mapNotNull null
+            PictureSpec(
+                value = first,
+                isLocalFile = first == local,
+                width = urls.firstOrNull()?.width ?: 0,
+                height = urls.firstOrNull()?.height ?: 0,
+                alternateValues = available.drop(1).filterNot { it == first }
+            )
         }
     }
 
     private fun Any.extractPictureCount(): Int {
-        val pictureInfo = invokeNoArg("getPictureInfo") ?: return 0
-        return (pictureInfo.findFieldValue("uploadnum") as? Number)?.toInt()
-            ?: (pictureInfo.findFieldValue("pics") as? List<*>)?.size ?: 0
-    }
-
-    private fun Any.preferredPictureUrl(): PictureUrlSpec? {
-        return pictureUrlCandidates().distinctBy { it.value }
-            .firstOrNull { it.value.normalizedImageValue() != null }
+        val uploaded = (findFieldValue("uploadnum") as? Number)?.toInt() ?: 0
+        val entries = (findFieldValue("pics") as? List<*>)?.size ?: 0
+        return maxOf(uploaded, entries)
     }
 
     private fun Any.pictureUrlCandidates(): List<PictureUrlSpec> {
         return listOfNotNull(
             findFieldValue("currentUrl"),
             invokeNoArg("getCurrentUrl"),
-            invokeNoArg("getPicUrlDec"),
             findFieldValue("bigUrl"),
-            findFieldValue("originUrl")
+            findFieldValue("originUrl"),
+            invokeNoArg("getPicUrlDec")
         ).mapNotNull { it.toPictureUrlSpec() }
     }
 
@@ -475,9 +407,7 @@ internal data class HomeHookState(
                 ),
                 mainFragmentClass = mainFragmentClass,
                 mainViewPagerField = findOptionalField(mainFragmentClass, "g"),
-                recentItemBuilderClass = recentItemBuilderClass,
                 recentItemClass = recentItemClass,
-                baseChatHolderClass = classLoader.findTargetClass(BASE_CHAT_HOLDER_CLASS),
                 recentClickListener = recentClickListener,
                 recentClickMethod = recentClickListener.javaClass.getDeclaredMethod(
                     "b", recentItemClass
@@ -489,9 +419,6 @@ internal data class HomeHookState(
                 contactAdapterFragmentField = findOptionalField(contactAdapterClass, "a"),
                 contactUseClickConstructor = classLoader.findTargetClass(
                     CONTACT_INTENT_USE_CLICK_CLASS
-                ).getDeclaredConstructor(contactBaseItemClass).apply { isAccessible = true },
-                contactExtClickConstructor = classLoader.findTargetClass(
-                    CONTACT_INTENT_EXT_CLICK_CLASS
                 ).getDeclaredConstructor(contactBaseItemClass).apply { isAccessible = true },
                 contactSendIntentMethod = classLoader.findTargetClass(
                     "com.tencent.qqnt.watch.contact.ui.ContactListFragment"
@@ -585,16 +512,6 @@ internal data class HomeHookState(
         }
     }
 
-}
-
-private fun Any?.toEpochMillisOrNull(): Long? {
-    val raw = when (this) {
-        is Number -> toLong()
-        is String -> trim().toLongOrNull()
-        else -> null
-    } ?: return null
-    if (raw <= 0L) return null
-    return if (raw < 100_000_000_000L) raw * 1000L else raw
 }
 
 private tailrec fun Context?.findActivity(): Activity? {

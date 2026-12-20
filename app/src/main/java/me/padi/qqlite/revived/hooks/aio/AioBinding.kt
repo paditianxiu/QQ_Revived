@@ -14,7 +14,6 @@ import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.core.view.isVisible
 import androidx.paging.PagingData
-import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -51,16 +50,20 @@ internal class AioBinding(
     private var hostAioListVbRef: WeakReference<Any>? = null
     private var inputBarControllerRef: WeakReference<Any>? = null
     private var hostListViewRef: WeakReference<View>? = null
+    private var hostListOperationRef: WeakReference<Any>? = null
+    private var hasHostListSnapshot = false
     private val pendingMessages = LinkedHashMap<String, AioMessage>()
     private val messageViewRefs = LinkedHashMap<String, WeakReference<View>>()
     private val pendingVoiceAutoPlayKeys = LinkedHashSet<String>()
-    private val pendingEmotionPreviewKeys = LinkedHashSet<String>()
+    private val pendingEmotionDownloads = mutableMapOf<String, EmotionDownload>()
     private var flushScheduled = false
     private var renderRefreshScheduled = false
     private var mediaRefreshSequence = 0
     private var hostListSyncSequence = 0
+    private var pendingHostAction: Runnable? = null
     private var loadOlderRequestId = 0
     private var emotionLoadStarted = false
+    private var peerNumberLookupStarted = false
     private val pendingMemberInfoUids = LinkedHashSet<String>()
     private var activeLongPressActions: List<() -> Unit> = emptyList()
     private var pendingLongPressAnchor: IntOffset? = null
@@ -81,6 +84,7 @@ internal class AioBinding(
         get() = _uiState.value
 
     fun updateHost(hostFragment: Any?, viewPager: View?, peer: AioPeer) {
+        if (hostFragmentRef.get() !== hostFragment) peerNumberLookupStarted = false
         hostFragmentRef = WeakReference(hostFragment)
         if (viewPager != null) {
             viewPagerRef = WeakReference(viewPager)
@@ -99,8 +103,31 @@ internal class AioBinding(
         }
     }
 
+    fun requestPeerNumber() {
+        val peer = currentState.peer
+        if (peer.chatType != SINGLE_CHAT_TYPE || peer.chatUin > 0L ||
+            currentState.peerNumber != null || peerNumberLookupStarted
+        ) {
+            return
+        }
+        val fragment = hostFragment() ?: return
+        peerNumberLookupStarted = true
+        Thread({
+            val number = hookState.resolvePeerUin(peer.peerId)
+            AioRuntimeStore.mainHandler.post {
+                if (AioRuntimeStore.findBindingForFragment(fragment) !== this ||
+                    hostFragment() !== fragment || currentState.peer.peerId != peer.peerId
+                ) return@post
+                if (number != null && currentState.peerNumber == null) {
+                    updateState { it.copy(peerNumber = number) }
+                }
+            }
+        }, "QQR-PeerNumber").start()
+    }
+
     fun enqueueMessage(message: AioMessage) {
         rememberMessageView(message)
+        if (hasHostListSnapshot && currentState.messages.none { it.key == message.key }) return
         pendingMessages[message.key] = message.copy(itemViewRef = null)
         if (flushScheduled) return
 
@@ -127,6 +154,9 @@ internal class AioBinding(
     }
 
     fun clearTransientStateForExit() {
+        cancelPendingHostAction()
+        hostListSyncSequence++
+        pendingEmotionDownloads.clear()
         clearScrollSnapshotForExit()
         AioRuntimeStore.clearChatTransientState(currentState.peer.stableKey())
     }
@@ -155,10 +185,17 @@ internal class AioBinding(
         }
     }
 
+    fun attachHostListOperation(operation: Any) {
+        hostListOperationRef = WeakReference(operation)
+    }
+
     fun replaceMessagesFromHost(hostRows: Iterable<*>?) {
         val rawRows = hostRows?.toList() ?: return
         runOnMain {
             val rows = hookState.toMessages(rawRows, hostFragment())
+            if (rawRows.isNotEmpty() && rows.isEmpty()) return@runOnMain
+            hasHostListSnapshot = true
+            pendingMessages.clear()
             applyMessages(rows, replace = true)
         }
     }
@@ -168,8 +205,14 @@ internal class AioBinding(
         if (rawRows.isEmpty()) return
         runOnMain {
             val rows = hookState.toMessages(rawRows, hostFragment())
-            if (rows.isNotEmpty()) {
-                applyMessages(rows, replace = false)
+            val relevantRows = if (hasHostListSnapshot) {
+                val keys = currentState.messages.mapTo(HashSet()) { it.key }
+                rows.filter { it.key in keys }
+            } else {
+                rows
+            }
+            if (relevantRows.isNotEmpty()) {
+                applyMessages(relevantRows, replace = false)
             }
         }
     }
@@ -351,23 +394,64 @@ internal class AioBinding(
     }
 
     override fun clickEmotion(item: AioEmotionItem): Boolean {
+        if (item.isPictureEmotion()) {
+            val path = item.cachedEmotionPicturePath()
+            if (path == null) return requestEmotionPicture(item, send = true)
+            return sendLoadedEmotion(item.copy(localPath = path, resultPath = path))
+        }
+        return sendLoadedEmotion(item)
+    }
+
+    private fun sendLoadedEmotion(item: AioEmotionItem): Boolean {
         val sent = runCatching {
-            val listVb = hostAioListVbRef?.get() ?: AioRuntimeStore.latestAioListVb?.get()
+            val listVb = hostAioListVbRef?.get()
+                ?: AioRuntimeStore.latestAioListVb?.get()
+                    ?.takeIf { AioRuntimeStore.latestBinding?.get() === this }
             hookState.sendEmotion(listVb, hostFragment(), item)
         }.onFailure {
             module.logHook(Log.WARN, "AIO compose emotion send failed", it)
         }.getOrDefault(false)
+        if (!sent) hookState.showHostToast("表情发送失败")
         return sent
     }
 
     override fun ensureEmotionPreview(item: AioEmotionItem) {
-        if (item.kind == AioEmotionKind.System || item.hasUsablePreviewPath()) return
-        if (!pendingEmotionPreviewKeys.add(item.key)) return
-        hookState.ensureEmotionPreview(item) { updatedItem ->
-            pendingEmotionPreviewKeys.remove(item.key)
-            updateEmotionItem(updatedItem)
-        }
+        if (!item.isPictureEmotion() || item.cachedEmotionPicturePath() != null) return
+        requestEmotionPicture(item, send = false)
     }
+
+    private fun requestEmotionPicture(item: AioEmotionItem, send: Boolean): Boolean {
+        pendingEmotionDownloads[item.key]?.let { pending ->
+            if (send) pending.send = true
+            return true
+        }
+        val fragment = hostFragment()
+        val request = EmotionDownload(send)
+        pendingEmotionDownloads[item.key] = request
+        val started = runCatching {
+            hookState.downloadEmotionPicture(item) { path ->
+                if (pendingEmotionDownloads[item.key] !== request) return@downloadEmotionPicture
+                pendingEmotionDownloads.remove(item.key)
+                if (fragment !== hostFragment()) return@downloadEmotionPicture
+                if (path != null) {
+                    val updated = item.copy(localPath = path, resultPath = path)
+                    updateEmotionItem(updated)
+                    if (request.send) sendLoadedEmotion(updated)
+                } else if (request.send) {
+                    hookState.showHostToast("表情下载失败，请重试")
+                }
+            }
+        }.onFailure {
+            module.logHook(Log.WARN, "AIO compose emotion download failed", it)
+        }.getOrDefault(false)
+        if (!started) {
+            pendingEmotionDownloads.remove(item.key)
+            if (send) hookState.showHostToast("表情下载失败，请重试")
+        }
+        return started
+    }
+
+    private class EmotionDownload(var send: Boolean)
 
     override fun getEmotionPreviewDrawable(item: AioEmotionItem): Drawable? {
         return hookState.getEmotionPreviewDrawable(item)
@@ -409,16 +493,17 @@ internal class AioBinding(
         if (visibleMessages.any { it.needsMediaRefreshPoll() }) {
             schedulePendingMediaRefresh(currentState.messages)
         }
+        if (pendingHostAction != null) return
         val target = visibleMessages.firstOrNull { message ->
             message.needsHostBinding() && resolvePreviewMessageView(message) == null
         } ?: return
-        val targetIndex = currentState.messages.indexOfFirst { it.key == target.key }
-        if (targetIndex < 0) return
         val sequence = ++hostListSyncSequence
         HOST_LIST_SYNC_DELAYS_MS.forEach { delayMs ->
             AioRuntimeStore.mainHandler.postDelayed({
                 if (hostListSyncSequence != sequence) return@postDelayed
-                hostListViewRef?.get()?.scrollHostListToPosition(targetIndex)
+                val listView = hostListViewRef?.get() ?: return@postDelayed
+                val position = readHostMessagePosition(target)
+                if (position < 0 || !hookState.scrollListToPosition(listView, position)) return@postDelayed
                 AioRuntimeStore.mainHandler.postDelayed({
                     if (hostListSyncSequence != sequence) return@postDelayed
                     if (findVisiblePreviewMessageView(target) != null) {
@@ -450,32 +535,33 @@ internal class AioBinding(
         return true
     }
 
-    override fun clickMessage(message: AioMessage) {
-        val itemView = resolveActionMessageView(message)
+    override fun clickMessage(message: AioMessage, onPreviewFallback: () -> Unit) {
         when (message.renderKind) {
             AioMessageKind.Wallet -> {
-                val handled = hookState.clickWalletMessage(currentState.peer, message)
-                if (!handled) {
-                    itemView.performBestClick()
+                if (!hookState.clickWalletMessage(currentState.peer, message)) {
+                    withHostMessageView(message) { it.performBestClick() }
                 }
             }
 
             AioMessageKind.Voice -> {
-                if (!message.isVoicePlayable()) {
-                    pendingVoiceAutoPlayKeys += message.key
+                withHostMessageView(message) { itemView ->
+                    if (itemView != null && !message.isVoicePlayable()) {
+                        pendingVoiceAutoPlayKeys += message.key
+                    }
+                    itemView.performBoundVoiceClick()
                 }
-                itemView.performBoundVoiceClick()
             }
 
             AioMessageKind.Image,
-            AioMessageKind.FaceBubble,
             AioMessageKind.Giphy -> {
-                itemView.performBoundMediaClick()
+                withHostMessageView(message) { itemView ->
+                    if (!itemView.performBoundMediaClick().clicked) onPreviewFallback()
+                }
             }
 
-            AioMessageKind.Video -> {
-                itemView.performBoundVideoClick()
-            }
+            AioMessageKind.FaceBubble -> withHostMessageView(message) { it.performBoundMediaClick() }
+
+            AioMessageKind.Video -> withHostMessageView(message) { it.performBoundVideoClick() }
 
             else -> Unit
         }
@@ -494,9 +580,13 @@ internal class AioBinding(
         }
     }
 
-    override fun longClickMessage(message: AioMessage) {
-        val itemView = resolveActionMessageView(message)
-        itemView.performBestLongClick()
+    override fun longClickMessage(message: AioMessage, anchor: IntOffset) {
+        withHostMessageView(message) { itemView ->
+            if (itemView != null) {
+                pendingLongPressAnchor = anchor
+                if (!itemView.performBestLongClick().clicked) pendingLongPressAnchor = null
+            }
+        }
     }
 
     override fun sendPai(toUin: String, peerUin: String, chatType: Int): Boolean {
@@ -523,10 +613,6 @@ internal class AioBinding(
             targetUid = target?.senderUid ?: toUin,
             targetUin = target?.senderUin ?: toUin.toLongOrNull() ?: 0L
         )
-    }
-
-    override fun rememberLongPressAnchor(anchor: IntOffset) {
-        pendingLongPressAnchor = anchor
     }
 
     override fun showLongPressMenu(anchor: IntOffset, items: List<AioLongPressMenuItem>) {
@@ -673,14 +759,29 @@ internal class AioBinding(
             .takeLast(MAX_RENDERED_MESSAGES)
         val visibleKeys = nextRows.mapTo(HashSet()) { it.key }
         messageViewRefs.keys.retainAll(visibleKeys)
+        val previousRows = currentState.messages
+        val changed = !previousRows.sameMessageUi(nextRows)
         updateState { state ->
-            if (!state.loading && !state.loadingOlder && state.messages.sameMessageUi(nextRows)) {
+            val peerNumber = state.peerNumber ?: if (
+                state.peer.chatType == SINGLE_CHAT_TYPE && state.peer.chatUin <= 0L
+            ) {
+                rows.lastOrNull { !it.isSelf && it.senderUid == state.peer.peerId && it.senderUin > 0L }
+                    ?.senderUin
+            } else {
+                null
+            }
+            if (!state.loading && !(replace && state.loadingOlder) && !changed && peerNumber == state.peerNumber) {
                 state
             } else {
-                state.copy(messages = nextRows, loading = false, loadingOlder = false)
+                state.copy(
+                    messages = nextRows,
+                    loading = false,
+                    loadingOlder = state.loadingOlder && !replace,
+                    peerNumber = peerNumber
+                )
             }
         }
-        publishMessages(nextRows)
+        if (changed) publishMessages(nextRows)
         triggerPendingVoiceAutoPlay(nextRows)
         schedulePendingMediaRefresh(nextRows)
         requestMissingMemberInfo(nextRows)
@@ -688,29 +789,9 @@ internal class AioBinding(
 
     private fun flushMessages() {
         if (pendingMessages.isEmpty()) return
-        val nextByKey = LinkedHashMap<String, AioMessage>()
-        currentState.messages.forEach { nextByKey[it.key] = it }
-        pendingMessages.forEach { (key, message) -> nextByKey[key] = message }
+        val rows = pendingMessages.values.toList()
         pendingMessages.clear()
-
-        val nextRows = nextByKey.values
-            .toList()
-            .dedupeSemanticMessages()
-            .sortedOldestFirst()
-            .takeLast(MAX_RENDERED_MESSAGES)
-        val visibleKeys = nextRows.mapTo(HashSet()) { it.key }
-        messageViewRefs.keys.retainAll(visibleKeys)
-        updateState { state ->
-            if (!state.loading && !state.loadingOlder && state.messages.sameMessageUi(nextRows)) {
-                state
-            } else {
-                state.copy(messages = nextRows, loading = false, loadingOlder = false)
-            }
-        }
-        publishMessages(nextRows)
-        triggerPendingVoiceAutoPlay(nextRows)
-        schedulePendingMediaRefresh(nextRows)
-        requestMissingMemberInfo(nextRows)
+        applyMessages(rows, replace = false)
     }
 
     private fun requestMissingMemberInfo(rows: List<AioMessage>) {
@@ -726,9 +807,10 @@ internal class AioBinding(
         val requested = hookState.requestGroupMemberInfo(groupCode, missingUids) { infos ->
             pendingMemberInfoUids.removeAll(infos.keys)
             AioRuntimeStore.mergeMemberInfoCache(infos)
-            val hostRows = AioRuntimeStore.latestListUiRows
-            if (!hostRows.isNullOrEmpty()) {
-                upsertMessagesFromHost(hostRows)
+            runOnMain {
+                val operation = hostListOperationRef?.get() ?: return@runOnMain
+                runCatching { hookState.readListUiMessages(operation) }
+                    .getOrNull()?.let(::upsertMessagesFromHost)
             }
         }
         if (!requested) {
@@ -806,12 +888,6 @@ internal class AioBinding(
         return findVisiblePreviewMessageView(message)
     }
 
-    private fun resolveActionMessageView(message: AioMessage): View? {
-        messageViewRefs[message.key]?.get()?.takeIf { it.isUsableHostActionView() }?.let { return it }
-        messageViewRefs.remove(message.key)
-        return findVisibleActionMessageView(message)
-    }
-
     private fun findVisiblePreviewMessageView(message: AioMessage): View? {
         val listView = hostListViewRef?.get() ?: return null
         val itemView = findBoundMessageItemView(listView, message) ?: return null
@@ -822,27 +898,77 @@ internal class AioBinding(
         return itemView
     }
 
-    private fun findVisibleActionMessageView(message: AioMessage): View? {
-        return findVisiblePreviewMessageView(message)?.takeIf { it.isUsableHostActionView() }
+    private fun withHostMessageView(message: AioMessage, action: (View?) -> Unit) {
+        cancelPendingHostAction()
+        hostListSyncSequence++
+        val listView = hostListViewRef?.get()?.takeIf { AioRuntimeStore.findBindingForView(it) === this }
+        if (listView == null) {
+            action(null)
+            return
+        }
+        val itemView = findBoundMessageItemView(listView, message)
+        if (itemView.isUsableHostActionView()) {
+            action(itemView)
+            return
+        }
+        val position = readHostMessagePosition(message)
+        if (position < 0 || !hookState.scrollListToPosition(listView, position)) {
+            action(null)
+            return
+        }
+
+        var remainingAttempts = HOST_ACTION_BIND_ATTEMPTS
+        val retry = object : Runnable {
+            override fun run() {
+                if (pendingHostAction !== this) return
+                if (hostListViewRef?.get() !== listView ||
+                    AioRuntimeStore.findBindingForView(listView) !== this@AioBinding ||
+                    currentState.messages.none { it.key == message.key }
+                ) {
+                    pendingHostAction = null
+                    return
+                }
+                val target = findBoundMessageItemView(listView, message)
+                    ?.takeIf { it.isUsableHostActionView() }
+                if (target != null || --remainingAttempts == 0) {
+                    pendingHostAction = null
+                    action(target)
+                } else {
+                    AioRuntimeStore.mainHandler.postDelayed(this, HOST_LIST_BIND_DELAY_MS)
+                }
+            }
+        }
+        pendingHostAction = retry
+        AioRuntimeStore.mainHandler.postDelayed(retry, HOST_LIST_BIND_DELAY_MS)
+    }
+
+    private fun cancelPendingHostAction() {
+        pendingHostAction?.let(AioRuntimeStore.mainHandler::removeCallbacks)
+        pendingHostAction = null
+    }
+
+    private fun readHostMessageRows(): List<*>? {
+        val operation = hostListOperationRef?.get() ?: return null
+        return runCatching { hookState.readListUiMessages(operation) }.getOrNull()
+    }
+
+    private fun readHostMessagePosition(message: AioMessage): Int {
+        val rows = readHostMessageRows() ?: return -1
+        return rows.indexOfFirst { runCatching { hookState.messageKeyOf(it) }.getOrNull() == message.key }
     }
 
     private fun findBoundMessageItemView(listView: View, message: AioMessage): View? {
-        val recyclerView = listView as? RecyclerView ?: return null
+        val recyclerView = listView as? ViewGroup ?: return null
+        val hostRows by lazy(LazyThreadSafetyMode.NONE) { readHostMessageRows() }
         for (index in 0 until recyclerView.childCount) {
             val child = recyclerView.getChildAt(index) ?: continue
-            val holder = runCatching { recyclerView.getChildViewHolder(child) }.getOrNull()
-            val holderKey = hookState.messageKeyFromHolder(holder)
-            if (holderKey == message.key) {
-                return child
-            }
-        }
-        for (index in 0 until recyclerView.childCount) {
-            val child = recyclerView.getChildAt(index) ?: continue
-            val position = recyclerView.getChildAdapterPosition(child)
-                .takeIf { it != RecyclerView.NO_POSITION }
-                ?: continue
-            val candidate = currentState.messages.getOrNull(position) ?: continue
-            if (candidate.key == message.key) {
+            val position = hookState.readChildAdapterPosition(listView, child)
+            if (position < 0) continue
+            val holderKey = hookState.readChildMessageKey(listView, child)
+            val key = holderKey ?: runCatching {
+                hookState.messageKeyOf(hostRows?.getOrNull(position))
+            }.getOrNull()
+            if (key == message.key) {
                 return child
             }
         }
@@ -911,6 +1037,7 @@ internal class AioBinding(
         const val HOST_MEDIA_CLICK_DELAY_MS = 180L
         val HOST_LIST_SYNC_DELAYS_MS = longArrayOf(48L, 144L, 288L)
         const val HOST_LIST_BIND_DELAY_MS = 72L
+        const val HOST_ACTION_BIND_ATTEMPTS = 4
         const val SINGLE_CHAT_TYPE = 1
         const val GROUP_CHAT_TYPE = 2
         const val EMOTION_CATEGORY_FAVORITE = "favorite"
@@ -929,14 +1056,8 @@ private fun AioMessage.isVoicePlayable(): Boolean {
         File(path).exists()
 }
 
-private fun AioEmotionItem.hasUsablePreviewPath(): Boolean {
-    val path = localPath?.trim()?.takeIf { it.isNotBlank() }
-        ?: resultPath?.trim()?.takeIf { it.isNotBlank() }
-        ?: return false
-    return path.startsWith("content://") ||
-        path.startsWith("file://") ||
-        File(path).isFile
-}
+private fun AioEmotionItem.isPictureEmotion(): Boolean =
+    kind == AioEmotionKind.Favorite || kind == AioEmotionKind.Hot
 
 private fun AioMessage.needsMediaRefreshPoll(): Boolean {
     if (renderKind != AioMessageKind.Image &&
@@ -946,6 +1067,9 @@ private fun AioMessage.needsMediaRefreshPoll(): Boolean {
         return false
     }
     val media = media ?: return false
+    if (media.isAnimatedImage && !media.originalImagePath.isNullOrBlank()) {
+        return !media.originalImagePath.isUsableMediaPath()
+    }
     val previewPath = media.previewPath?.trim().orEmpty()
     val playbackPath = media.playbackPath?.trim().orEmpty()
     val localPath = media.localPath?.trim().orEmpty()
@@ -973,17 +1097,6 @@ private fun String?.isUsableMediaPath(): Boolean {
     return path.startsWith("content://") ||
         path.startsWith("file://") ||
         File(path).exists()
-}
-
-private fun View.scrollHostListToPosition(position: Int) {
-    if (position < 0) return
-    (this as? RecyclerView)?.scrollToPosition(position)
-        ?: runCatching {
-            javaClass.methods.firstOrNull { method ->
-                method.name == "scrollToPosition" &&
-                    method.parameterTypes.contentEquals(arrayOf(Int::class.javaPrimitiveType))
-            }?.invoke(this, position)
-        }
 }
 
 private fun View.findHostMediaSource(): View? {

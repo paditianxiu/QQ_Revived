@@ -28,7 +28,8 @@ data class AioUiState(
     val scrollToBottomRequest: Long = 0L,
     val longPressMenu: AioLongPressMenuState? = null,
     val firstVisibleMessageKey: String? = null,
-    val firstVisibleMessageOffset: Int = 0
+    val firstVisibleMessageOffset: Int = 0,
+    val peerNumber: Long? = null
 )
 
 data class AioLongPressMenuState(
@@ -207,7 +208,9 @@ data class AioMediaSpec(
     val height: Int = 0,
     val durationSeconds: Int = 0,
     val fileName: String? = null,
-    val fileSize: Long = 0L
+    val fileSize: Long = 0L,
+    val originalImagePath: String? = null,
+    val isAnimatedImage: Boolean = false
 ) {
     val displayPath: String?
         get() = previewPath?.takeIf { it.isNotBlank() }

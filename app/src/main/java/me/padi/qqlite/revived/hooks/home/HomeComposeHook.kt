@@ -25,6 +25,7 @@ internal object HomeComposeHook : BaseHook() {
         dataHookInstalled = false
         selfProfileHookInstalled = false
         HomeRuntimeStore.reset()
+        RecentPaginationSource.reset()
         hookState = null
     }
 
@@ -67,58 +68,11 @@ internal object HomeComposeHook : BaseHook() {
     private fun hookDataSources(module: ModuleMainKt, state: HomeHookState) {
         if (dataHookInstalled) return
 
-        hookRecentItems(module, state)
+        RecentPaginationSource.install(module, state)
         hookContactItems(module, state)
         hookQZoneFeeds(module, state)
         hookSelfPage(module, state)
         dataHookInstalled = true
-    }
-
-    private fun hookRecentItems(module: ModuleMainKt, state: HomeHookState) {
-        runCatching {
-            module.intercept(
-                state.recentItemBuilderClass.getDeclaredMethod(
-                    "m", state.baseChatHolderClass, state.recentItemClass, List::class.java
-                )
-            ) {
-                val result = proceed()
-                val item = args.getOrNull(1)
-                if (item != null) {
-                    HomeRuntimeStore.mainHandler.post {
-                        HomeRuntimeStore.latestBinding?.get()?.let { binding ->
-                            binding.upsertRecent(
-                                state.toRecentRow(
-                                    item, binding.hostFragmentRef.get()
-                                )
-                            )
-                        }
-                    }
-                }
-                result
-            }
-
-            module.intercept(
-                state.listAdapterClass.getDeclaredMethod("submitList", List::class.java)
-            ) {
-                val result = proceed()
-                val rows = (args.getOrNull(0) as? List<*>)?.takeIf { items ->
-                    items.isNotEmpty() && items.all { candidate ->
-                        candidate == null || state.recentItemClass.isInstance(candidate)
-                    }
-                }?.mapIndexedNotNull { index, item ->
-                    item?.let { state.toRecentRow(it, HomeRuntimeStore.latestBinding?.get()?.hostFragmentRef?.get(), index) }
-                }.orEmpty()
-                if (rows.isNotEmpty()) {
-                    HomeRuntimeStore.mainHandler.post {
-                        HomeRuntimeStore.latestBinding?.get()?.updateRecentRows(rows)
-                    }
-                }
-                result
-            }
-            module.logHook(Log.INFO, "Home recent item hook installed")
-        }.onFailure {
-            module.logHook(Log.WARN, "Home recent item hook skipped", it)
-        }
     }
 
     private fun hookContactItems(module: ModuleMainKt, state: HomeHookState) {
@@ -290,6 +244,7 @@ internal object HomeComposeHook : BaseHook() {
             },
             onOwnerReady = { owner ->
                 binding.attachViewModel(owner)
+                RecentPaginationSource.syncRows(binding)
             },
             onOwnerDestroyed = {
                 binding.detachViewModel()

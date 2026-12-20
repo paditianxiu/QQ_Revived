@@ -10,11 +10,13 @@ import me.padi.qqlite.revived.compose.screens.home.HomeUiController
 import me.padi.qqlite.revived.di.RevivedKoin
 import me.padi.qqlite.revived.shared.model.home.AvatarSpec
 import me.padi.qqlite.revived.shared.model.home.ContactRow
+import me.padi.qqlite.revived.shared.model.home.ContactTab
 import me.padi.qqlite.revived.shared.model.home.HOME_QZONE_LOAD_MORE_TIMEOUT_MS
 import me.padi.qqlite.revived.shared.model.home.HomePage
 import me.padi.qqlite.revived.shared.model.home.HomeProfile
 import me.padi.qqlite.revived.shared.model.home.HomeUiState
 import me.padi.qqlite.revived.shared.model.home.QZoneFeedRow
+import me.padi.qqlite.revived.shared.model.home.RecentPagination
 import me.padi.qqlite.revived.shared.model.home.RecentRow
 import me.padi.qqlite.revived.shared.model.home.ScrollSnapshot
 import me.padi.qqlite.revived.shared.model.home.SelfActionRow
@@ -30,6 +32,7 @@ internal class HomeBinding(
     override var hostFragmentRef = WeakReference(hostFragment)
     private val eventViewRef = WeakReference(eventView)
     private var viewModel = RevivedKoin.createHomeViewModel(HomeStateStore.latestSnapshot)
+    private val recentLoadTimeout = Runnable { failRecentLoadMore() }
     override val uiState: StateFlow<HomeUiState>
         get() = viewModel.uiState
     val currentState: HomeUiState
@@ -54,10 +57,6 @@ internal class HomeBinding(
     override fun selectPage(index: Int) {
         val target = viewModel.selectPage(index)
         viewPagerRef.get()?.setViewPagerCurrentItem(target, false)
-    }
-
-    fun upsertRecent(row: RecentRow) {
-        viewModel.upsertRecent(row)
     }
 
     fun updateRecentRows(rows: List<RecentRow>) {
@@ -115,14 +114,11 @@ internal class HomeBinding(
     }
 
     override fun clickContact(row: ContactRow) {
+        if (row.type == "通知" || (row.type == "联系人" && row.title == "我的通知")) {
+            if (ContactNotificationsHook.open(hostFragmentRef.get(), row.rawItem)) return
+        }
         state.sendContactIntent(
             row.fragmentRef.get(), state.contactUseClickConstructor, row.rawItem
-        )
-    }
-
-    override fun clickContactExt(row: ContactRow) {
-        state.sendContactIntent(
-            row.fragmentRef.get(), state.contactExtClickConstructor, row.rawItem
         )
     }
 
@@ -138,6 +134,10 @@ internal class HomeBinding(
         )
     }
 
+    override fun openQZoneVideo(row: QZoneFeedRow, anchor: View): Boolean {
+        return openQZoneVideo(anchor.context, row, anchor)
+    }
+
     override fun clickSelfAction(row: SelfActionRow, fakeView: View?) {
         state.viewOnClickMethod?.invoke(
             row.rawAction, fakeView ?: eventViewRef.get() ?: viewPagerRef.get()
@@ -148,8 +148,34 @@ internal class HomeBinding(
         viewModel.updateRecentScroll(snapshot)
     }
 
-    override fun updateContactScroll(snapshot: ScrollSnapshot) {
-        viewModel.updateContactScroll(snapshot)
+    override fun requestRecentLoadMore() {
+        when (currentState.recentPagination) {
+            RecentPagination.Loading, RecentPagination.End -> return
+            RecentPagination.Idle, RecentPagination.Failed -> Unit
+        }
+        viewModel.updateRecentPagination(RecentPagination.Loading)
+        HomeRuntimeStore.mainHandler.postDelayed(recentLoadTimeout, 10_000L)
+        if (!RecentPaginationSource.request()) failRecentLoadMore()
+    }
+
+    fun finishRecentLoadMore(hasMore: Boolean) {
+        HomeRuntimeStore.mainHandler.removeCallbacks(recentLoadTimeout)
+        viewModel.updateRecentPagination(if (hasMore) RecentPagination.Idle else RecentPagination.End)
+    }
+
+    fun failRecentLoadMore() {
+        HomeRuntimeStore.mainHandler.removeCallbacks(recentLoadTimeout)
+        if (currentState.recentPagination == RecentPagination.Loading) {
+            viewModel.updateRecentPagination(RecentPagination.Failed)
+        }
+    }
+
+    override fun selectContactTab(tab: ContactTab) {
+        viewModel.selectContactTab(tab)
+    }
+
+    override fun updateContactScroll(tab: ContactTab, snapshot: ScrollSnapshot) {
+        viewModel.updateContactScroll(tab, snapshot)
     }
 
     override fun updateQZoneScroll(snapshot: ScrollSnapshot) {

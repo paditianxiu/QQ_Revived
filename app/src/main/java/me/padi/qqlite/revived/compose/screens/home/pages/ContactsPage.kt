@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -22,10 +23,10 @@ import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -34,20 +35,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import me.padi.qqlite.revived.compose.component.card.MiuixFeatureCard
 import me.padi.qqlite.revived.compose.component.state.MiuixCountHeader
+import me.padi.qqlite.revived.compose.component.state.MiuixEmptyState
 import me.padi.qqlite.revived.compose.screens.home.HomeListRow
 import me.padi.qqlite.revived.compose.screens.home.HomeUiController
 import me.padi.qqlite.revived.compose.screens.home.PersistListScroll
 import me.padi.qqlite.revived.compose.screens.home.rememberHomeListState
 import me.padi.qqlite.revived.shared.model.home.ContactRow
+import me.padi.qqlite.revived.shared.model.home.ContactTab
 import me.padi.qqlite.revived.shared.model.home.HomeWindowInfo
 import me.padi.qqlite.revived.shared.model.home.HomeUiState
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.InputField
 import top.yukonga.miuix.kmp.basic.SearchBar
+import top.yukonga.miuix.kmp.basic.TabRowWithContour
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
@@ -57,51 +63,61 @@ internal fun ContactsPage(
     controller: HomeUiController,
     uiState: HomeUiState,
     windowInfo: HomeWindowInfo,
+    barPadding: PaddingValues,
+    backgroundColor: Color,
 ) {
     val rows = uiState.contacts
     if (rows.isEmpty()) {
         EmptyHomePage("等待联系人数据")
         return
     }
-    val shortcutRows = rows.filter { it.isContactShortcut() }.sortedBy { it.shortcutOrder() }
-    val contactRows = rows.filterNot { it.isContactShortcut() }
+    val (shortcutRows, contactRows) = remember(rows) { rows.partition { it.isContactShortcut() } }
+    val (groupRows, friendRows) = remember(contactRows) { contactRows.partition { it.type == "群聊" } }
+    val tab = uiState.contactTab
+    val showingFriends = tab == ContactTab.Friends
+    val tabRows = if (showingFriends) friendRows else groupRows
     var searchText by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf(false) }
     val query = searchText.trim()
-    val filteredContactRows = remember(contactRows, query) {
+    val filteredContactRows = remember(tabRows, query) {
         if (query.isBlank()) {
-            contactRows
+            tabRows
         } else {
-            contactRows.filter { row ->
-                row.title.contains(query, ignoreCase = true) || row.type.contains(
-                    query, ignoreCase = true
-                )
+            tabRows.filter { row ->
+                row.title.contains(query, ignoreCase = true) ||
+                    row.type.contains(query, ignoreCase = true)
             }
         }
     }
-    val listState = rememberHomeListState(uiState.contactScroll)
-    PersistListScroll(listState, controller::updateContactScroll)
-    Column(modifier = Modifier.fillMaxSize()) {
-        Spacer(Modifier.height(8.dp))
-        ContactSearchBar(
-            query = searchText,
-            onQueryChange = { searchText = it },
-            expanded = expanded,
-            onExpandedChange = { expanded = it },
-        )
+    val friendListState = rememberHomeListState(uiState.contactScroll)
+    val groupListState = rememberHomeListState(uiState.groupScroll)
+    val listState = if (query.isBlank()) {
+        val tabListState = if (showingFriends) friendListState else groupListState
+        PersistListScroll(tabListState) { snapshot -> controller.updateContactScroll(tab, snapshot) }
+        tabListState
+    } else {
+        remember(tab, query) { LazyListState() }
+    }
+    val headerTop = barPadding.calculateTopPadding() + 16.dp
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+    val headerHeight = with(LocalDensity.current) { headerHeightPx.toDp() }
 
+    Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .overScrollVertical(),
             state = listState,
-            contentPadding = PaddingValues(bottom = 16.dp),
+            contentPadding = PaddingValues(
+                top = headerTop + headerHeight,
+                bottom = barPadding.calculateBottomPadding() + 16.dp
+            ),
             verticalArrangement = Arrangement.spacedBy(windowInfo.listItemSpacing)
         ) {
             item(key = "contacts-top-spacer") {
                 Spacer(modifier = Modifier.height(8.dp))
             }
-            if (query.isBlank() && shortcutRows.isNotEmpty()) {
+            if (query.isBlank() && showingFriends && shortcutRows.isNotEmpty()) {
                 item(key = "contact-function-title") {
                     MiuixCountHeader(
                         title = "功能",
@@ -110,20 +126,23 @@ internal fun ContactsPage(
                     )
                 }
                 item(key = "contact-shortcuts") {
-                    ContactShortcutRow(controller, shortcutRows)
+                    ContactShortcutRow(controller, shortcutRows.sortedBy { it.shortcutOrder() })
                 }
             }
-            if (query.isNotBlank() && filteredContactRows.isEmpty()) {
-                item(key = "contacts-empty-search") {
-                    EmptyContactSearch(query)
+            if (filteredContactRows.isEmpty()) {
+                item(key = "contacts-empty") {
+                    if (query.isNotBlank()) {
+                        EmptyContactSearch(query)
+                    } else {
+                        MiuixEmptyState(if (showingFriends) "暂无好友" else "暂无群聊")
+                    }
                 }
-            }
-
-            if (filteredContactRows.isNotEmpty()) {
+            } else if (query.isNotBlank()) {
                 item(key = "contact-list-title") {
-                    ContactListHeader(
-                        title = if (query.isBlank()) "好友列表" else "搜索结果",
-                        count = filteredContactRows.size
+                    MiuixCountHeader(
+                        title = "搜索结果",
+                        count = filteredContactRows.size,
+                        modifier = Modifier.padding(end = 12.dp)
                     )
                 }
             }
@@ -143,12 +162,35 @@ internal fun ContactsPage(
                         "通知" -> Icons.Filled.Campaign
                         else -> Icons.Filled.Badge
                     },
-                    onClick = { controller.clickContact(row) },
-                    onLongClick = { controller.clickContactExt(row) })
+                    onClick = { controller.clickContact(row) }
+                )
             }
             item(key = "contacts-bottom-spacer") {
                 Spacer(modifier = Modifier.height(8.dp))
             }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = headerTop)
+                .onSizeChanged { headerHeightPx = it.height }
+                .background(backgroundColor)
+        ) {
+            Spacer(Modifier.height(8.dp))
+            ContactSearchBar(
+                query = searchText,
+                label = if (showingFriends) "搜索好友" else "搜索群聊",
+                onQueryChange = { searchText = it },
+                expanded = expanded,
+                onExpandedChange = { expanded = it },
+            )
+            TabRowWithContour(
+                tabs = listOf("好友列表 (${friendRows.size})", "群聊列表 (${groupRows.size})"),
+                selectedTabIndex = tab.ordinal,
+                onTabSelected = { controller.selectContactTab(ContactTab.entries[it]) },
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                maxWidth = windowInfo.maxContentWidth
+            )
         }
     }
 }
@@ -156,6 +198,7 @@ internal fun ContactsPage(
 @Composable
 private fun ContactSearchBar(
     query: String,
+    label: String,
     onQueryChange: (String) -> Unit,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
@@ -179,7 +222,7 @@ private fun ContactSearchBar(
                 expanded = expanded,
                 onExpandedChange = onExpandedChange,
                 modifier = inputModifier,
-                label = "搜索联系人",
+                label = label,
                 enabled = expanded
             )
         }, expanded = expanded, onExpandedChange = onExpandedChange
@@ -187,7 +230,8 @@ private fun ContactSearchBar(
     }
 }
 private fun ContactRow.isContactShortcut(): Boolean {
-    return title == "加好友/群聊" || title == "我的通知" || type == "添加" || type == "通知"
+    return type == "添加" || type == "通知" ||
+        (type == "联系人" && (title == "加好友/群聊" || title == "我的通知"))
 }
 
 private fun ContactRow.shortcutOrder(): Int {
@@ -196,13 +240,6 @@ private fun ContactRow.shortcutOrder(): Int {
         title == "我的通知" || type == "通知" -> 1
         else -> 2
     }
-}
-
-@Composable
-private fun ContactListHeader(
-    title: String, count: Int
-) {
-    MiuixCountHeader(title = title, count = count, modifier = Modifier.padding(end = 12.dp))
 }
 
 @Composable
@@ -251,38 +288,17 @@ private fun ContactShortcutRow(
     ) {
         rows.take(2).forEach { row ->
             val visual = contactShortcutVisual(row)
-            ContactShortcutCard(
+            MiuixFeatureCard(
                 title = row.title,
                 subtitle = visual.subtitle,
                 icon = visual.icon,
                 iconColor = visual.iconColor,
                 modifier = Modifier.weight(1f),
-                onClick = { controller.clickContact(row) },
-                onLongClick = { controller.clickContactExt(row) })
+                minHeight = 124,
+                onClick = { controller.clickContact(row) }
+            )
         }
     }
-}
-
-@Composable
-private fun ContactShortcutCard(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    iconColor: Color,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit
-) {
-    MiuixFeatureCard(
-        title = title,
-        subtitle = subtitle,
-        icon = icon,
-        iconColor = iconColor,
-        modifier = modifier,
-        minHeight = 124,
-        onClick = onClick,
-        onLongClick = onLongClick
-    )
 }
 
 private data class ContactShortcutVisual(

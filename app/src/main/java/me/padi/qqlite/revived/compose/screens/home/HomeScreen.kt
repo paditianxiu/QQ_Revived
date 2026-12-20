@@ -11,12 +11,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
@@ -48,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -141,11 +149,6 @@ internal fun HomeScreen(controller: HomeUiController) {
                 .then(if (themePreference.enableLiquidGlass) Modifier.hazeSource(state = hazeState) else Modifier)
                 .background(backgroundColor)
         ) {
-            HomeBackdrop(
-                uiMode = uiMode,
-                accentColor = MiuixTheme.colorScheme.primary,
-                modifier = Modifier.matchParentSize()
-            )
             val windowInfo = remember(maxWidth, maxHeight) {
                 HomeWindowInfo.create(maxWidth, maxHeight)
             }
@@ -188,9 +191,16 @@ internal fun HomeScreen(controller: HomeUiController) {
                 }
             }
             val content: @Composable (PaddingValues) -> Unit = { innerPadding ->
-                val topContentInset =
-                    (innerPadding.calculateTopPadding() - 18.dp).coerceAtLeast(0.dp)
-                Row(
+                val layoutDirection = LocalLayoutDirection.current
+                val horizontalPadding = PaddingValues(
+                    start = innerPadding.calculateStartPadding(layoutDirection),
+                    end = innerPadding.calculateEndPadding(layoutDirection)
+                )
+                val verticalPadding = PaddingValues(
+                    top = innerPadding.calculateTopPadding(),
+                    bottom = innerPadding.calculateBottomPadding()
+                )
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .then(
@@ -198,56 +208,69 @@ internal fun HomeScreen(controller: HomeUiController) {
                                 liquidBackdrop
                             ) else Modifier
                         )
-                        .padding(
-                            start = innerPadding.calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
-                            top = 0.dp,
-                            end = innerPadding.calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
-                            bottom = 0.dp
-                        )
                 ) {
-                    if (windowInfo.useNavigationRail) {
-                        SideRail(
-                            items = bottomBarItems,
-                            selectedIndex = currentIndex,
-                            onSelect = { index ->
-                                scope.launch {
-                                    pagerState.animateScrollToPage(index)
-                                }
-                            },
-                            hazeState = hazeState,
-                            surfaceColor = surfaceColor,
-                            modifier = Modifier.width(HOME_RAIL_WIDTH_DP.dp)
-                        )
-                    }
-                    Box(
+                    HomeBackdrop(
+                        uiMode = uiMode,
+                        accentColor = MiuixTheme.colorScheme.primary,
+                        modifier = Modifier.matchParentSize()
+                    )
+                    Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(backgroundColor)
-                            .padding(horizontal = windowInfo.contentPadding)
+                            .padding(horizontalPadding)
+                            .consumeWindowInsets(innerPadding)
                     ) {
-                        if (pages.isEmpty()) {
-                            MiuixLoadingState("正在加载首页")
-                        } else {
-                            HorizontalPager(
-                                state = pagerState,
-                                modifier = Modifier.fillMaxSize(),
-                                beyondViewportPageCount = 3,
-                                userScrollEnabled = true
-                            ) { pageIndex ->
-                                Box(modifier = Modifier.fillMaxWidth()) {
-                                    Column(
-                                        modifier = Modifier
-                                            .widthIn(max = windowInfo.maxContentWidth)
-                                            .fillMaxWidth()
-                                            .align(Alignment.TopCenter)
+                        if (windowInfo.useNavigationRail) {
+                            SideRail(
+                                items = bottomBarItems,
+                                selectedIndex = currentIndex,
+                                onSelect = { index ->
+                                    scope.launch {
+                                        pagerState.animateScrollToPage(index)
+                                    }
+                                },
+                                hazeState = hazeState,
+                                surfaceColor = surfaceColor,
+                                modifier = Modifier
+                                    .width(HOME_RAIL_WIDTH_DP.dp)
+                                    .padding(verticalPadding)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .background(backgroundColor)
+                                .padding(horizontal = windowInfo.contentPadding)
+                        ) {
+                            if (pages.isEmpty()) {
+                                Box(Modifier.fillMaxSize().padding(verticalPadding)) {
+                                    MiuixLoadingState("正在加载首页")
+                                }
+                            } else {
+                                HorizontalPager(
+                                    state = pagerState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    beyondViewportPageCount = 3
+                                ) { pageIndex ->
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.TopCenter
                                     ) {
-                                        Spacer(modifier = Modifier.height(topContentInset))
-                                        HomeContent(
-                                            controller = controller,
-                                            uiState = uiState,
-                                            currentPage = pages.getOrNull(pageIndex),
-                                            windowInfo = windowInfo
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .widthIn(max = windowInfo.maxContentWidth)
+                                                .fillMaxWidth()
+                                        ) {
+                                            HomeContent(
+                                                controller = controller,
+                                                uiState = uiState,
+                                                currentPage = pages.getOrNull(pageIndex),
+                                                windowInfo = windowInfo,
+                                                barPadding = verticalPadding,
+                                                backgroundColor = backgroundColor
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -255,10 +278,13 @@ internal fun HomeScreen(controller: HomeUiController) {
                     }
                 }
             }
+            val contentInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
             when (uiMode) {
                 RevivedUiMode.Miuix -> MiuixScaffold(
                     topBar = topBar,
                     bottomBar = bottomBar,
+                    containerColor = Color.Transparent,
+                    contentWindowInsets = contentInsets,
                     content = content
                 )
 
@@ -266,6 +292,7 @@ internal fun HomeScreen(controller: HomeUiController) {
                     topBar = topBar,
                     bottomBar = bottomBar,
                     containerColor = Color.Transparent,
+                    contentWindowInsets = contentInsets,
                     content = content
                 )
             }
@@ -355,24 +382,23 @@ private fun HomeContent(
     controller: HomeUiController,
     uiState: HomeUiState,
     currentPage: HomePage?,
-    windowInfo: HomeWindowInfo
+    windowInfo: HomeWindowInfo,
+    barPadding: PaddingValues,
+    backgroundColor: Color
 ) {
-    if (currentPage == null) {
-        MiuixLoadingState("正在加载首页")
+    if (currentPage == null || uiState.isPageDataLoading(currentPage)) {
+        Box(Modifier.fillMaxSize().padding(barPadding)) {
+            MiuixLoadingState("正在加载${currentPage?.title ?: "首页"}")
+        }
         return
     }
-    if (uiState.isPageDataLoading(currentPage)) {
-        MiuixLoadingState("正在加载${currentPage.title}")
-        return
-    }
-    Column(modifier = Modifier.fillMaxSize()) {
-        Spacer(Modifier.height(16.dp))
-        when (currentPage.title) {
-            "消息" -> RecentMessagesPage(controller, uiState, windowInfo)
-            "联系人" -> ContactsPage(controller, uiState, windowInfo)
-            "动态" -> QZoneFeedPage(controller, uiState, windowInfo)
-            "我的" -> ProfileActionsPage(controller, uiState, windowInfo)
-            else -> MiuixEmptyState("暂无页面")
+    when (currentPage.title) {
+        "消息" -> RecentMessagesPage(controller, uiState, windowInfo, barPadding)
+        "联系人" -> ContactsPage(controller, uiState, windowInfo, barPadding, backgroundColor)
+        "动态" -> QZoneFeedPage(controller, uiState, windowInfo, barPadding)
+        "我的" -> ProfileActionsPage(controller, uiState, windowInfo, barPadding)
+        else -> Box(Modifier.fillMaxSize().padding(barPadding)) {
+            MiuixEmptyState("暂无页面")
         }
     }
 }
@@ -574,7 +600,7 @@ internal fun HomeListRow(
     avatar: AvatarSpec?,
     icon: ImageVector,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: (() -> Unit)? = null
 ) {
     Card(
         modifier = Modifier

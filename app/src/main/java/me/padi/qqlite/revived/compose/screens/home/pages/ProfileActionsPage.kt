@@ -48,10 +48,12 @@ internal fun ProfileActionsPage(
     controller: HomeUiController,
     uiState: HomeUiState,
     windowInfo: HomeWindowInfo,
+    barPadding: PaddingValues,
 ) {
     val context = LocalContext.current
     val actions = uiState.visibleSelfActions
     var showModuleSettings by remember { mutableStateOf(false) }
+    val gridPadding = if (windowInfo.useNavigationRail) 20.dp else 16.dp
 
     LazyVerticalGrid(
         columns = GridCells.Fixed(windowInfo.profileGridColumns),
@@ -60,7 +62,12 @@ internal fun ProfileActionsPage(
             .overScrollVertical(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = PaddingValues(if (windowInfo.useNavigationRail) 20.dp else 16.dp)
+        contentPadding = PaddingValues(
+            start = gridPadding,
+            top = barPadding.calculateTopPadding() + gridPadding + 16.dp,
+            end = gridPadding,
+            bottom = barPadding.calculateBottomPadding() + gridPadding
+        )
     ) {
         item(key = MODULE_SETTINGS_TITLE) {
             GridItem(

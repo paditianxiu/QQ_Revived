@@ -21,11 +21,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.fragment.app.Fragment
 import me.padi.qqlite.revived.ModuleMainKt
 import me.padi.qqlite.revived.compose.theme.RevivedTheme
 import me.padi.qqlite.revived.hooks.aio.AioBinding
 import me.padi.qqlite.revived.hooks.aio.AioRuntimeStore
+import me.padi.qqlite.revived.hooks.aio.WATCH_PIC_ELEMENT_EXT_CLASS
 import me.padi.qqlite.revived.shared.model.aio.AioLongPressMenuItem
 import me.padi.qqlite.revived.utils.addHostComposeView
 import me.padi.qqlite.revived.utils.removeHostComposeView
@@ -81,13 +81,20 @@ internal object HostLongPressMenuHook : BaseHook() {
         runCatching {
             val cellClass =
                 classLoader.loadClass("com.tencent.watch.aio_impl.ui.cell.base.WatchAIOGroupWidgetItemCell")
+            val fragmentResolver = classLoader.loadClass(WATCH_PIC_ELEMENT_EXT_CLASS)
+                .getMethod("W", View::class.java)
+            val menuItemClass = classLoader.loadClass("com.tencent.watch.aio_impl.ui.menu.MenuItemFactory\$ItemEnum")
+            val runMenuAction = cellClass.getMethod("l", menuItemClass, fragmentResolver.returnType)
             module.intercept(
                 cellClass.getDeclaredMethod("onLongClick", View::class.java)
             ) {
                 val cell = thisObject ?: return@intercept proceed()
                 val view = args.firstOrNull() as? View ?: return@intercept proceed()
-                val fragment = resolveHostFragment(view) ?: return@intercept proceed()
-                val activity = fragment.requireActivity()
+                val viewBinding = AioRuntimeStore.findBindingForView(view)
+                val fragment = viewBinding?.hostFragment()
+                    ?: runCatching { fragmentResolver.invoke(null, view) }.getOrNull()
+                    ?: return@intercept proceed()
+                val activity = view.context.findActivity() ?: return@intercept proceed()
                 val contentRoot =
                     activity.findViewById<ViewGroup>(android.R.id.content) ?: return@intercept proceed()
                 val itemEnums = runCatching {
@@ -104,11 +111,7 @@ internal object HostLongPressMenuHook : BaseHook() {
                     val label = resolveHostMenuLabel(activity, enumValue) ?: return@mapNotNull null
                     HostLongPressMenuItem(label) {
                         runCatching {
-                            cell.javaClass.getMethod(
-                                "l",
-                                enumValue.javaClass,
-                                Fragment::class.java
-                            ).invoke(cell, enumValue, fragment)
+                            runMenuAction.invoke(cell, enumValue, fragment)
                         }
                     }
                 }
@@ -167,7 +170,7 @@ internal object HostLongPressMenuHook : BaseHook() {
                     val items = root.extractHostMenuItems()
                     if (items.isNotEmpty()) {
                         prepareHostFragmentForIntercept(fragment, root)
-                        val aioBinding = resolveAioBinding(fragment as? Fragment, root)
+                        val aioBinding = resolveAioBinding(fragment, root)
                         val anchor = aioBinding?.consumePendingLongPressAnchor()
                             ?: HostLongPressMenuRuntime.resolveAnchor(activity, root)
                         if (aioBinding != null && AioRuntimeStore.hasActiveAioSurface()) {
@@ -305,19 +308,7 @@ private fun touchAnchorPositionProvider(anchor: IntOffset): PopupPositionProvide
     }
 }
 
-private fun resolveHostFragment(view: View): Fragment? {
-    return runCatching {
-        val extClass = view.javaClass.classLoader?.loadClass("defpackage.WatchPicElementExtKt")
-            ?: return null
-        extClass.methods.firstOrNull {
-            it.name == "W" &&
-                it.parameterTypes.size == 1 &&
-                it.parameterTypes[0] == View::class.java
-        }?.invoke(null, view) as? Fragment
-    }.getOrNull()
-}
-
-private fun resolveAioBinding(fragment: Fragment?, view: View): AioBinding? {
+private fun resolveAioBinding(fragment: Any?, view: View): AioBinding? {
     return fragment?.let(AioRuntimeStore::findBindingForFragment)
         ?: AioRuntimeStore.findBindingForView(view)
         ?: AioRuntimeStore.latestBinding?.get()

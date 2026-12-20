@@ -4,6 +4,7 @@ import android.content.Context
 import android.view.View
 import me.padi.qqlite.revived.shared.model.home.AvatarSpec
 import me.padi.qqlite.revived.shared.model.home.ContactRow
+import me.padi.qqlite.revived.shared.model.home.ContactTab
 import me.padi.qqlite.revived.shared.model.home.QZoneFeedRow
 import me.padi.qqlite.revived.shared.model.home.RecentRow
 import me.padi.qqlite.revived.shared.model.home.ScrollSnapshot
@@ -20,11 +21,13 @@ interface HomeUiController {
     fun clickRecent(row: RecentRow)
     fun longClickRecent(row: RecentRow)
     fun clickContact(row: ContactRow)
-    fun clickContactExt(row: ContactRow)
     fun clickQZone(row: QZoneFeedRow, fakeView: View?)
+    fun openQZoneVideo(row: QZoneFeedRow, anchor: View): Boolean
     fun clickSelfAction(row: SelfActionRow, fakeView: View?)
     fun updateRecentScroll(snapshot: ScrollSnapshot)
-    fun updateContactScroll(snapshot: ScrollSnapshot)
+    fun requestRecentLoadMore()
+    fun selectContactTab(tab: ContactTab)
+    fun updateContactScroll(tab: ContactTab, snapshot: ScrollSnapshot)
     fun updateQZoneScroll(snapshot: ScrollSnapshot)
     fun updateSelfScroll(snapshot: ScrollSnapshot)
     fun requestQZoneLoadMore()
