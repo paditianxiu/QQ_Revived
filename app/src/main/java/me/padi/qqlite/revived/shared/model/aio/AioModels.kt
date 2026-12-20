@@ -70,6 +70,15 @@ data class AioArkPreview(
     val rawBytesData: String = ""
 )
 
+data class AioReplyPreview(
+    val sourceMessageId: Long,
+    val sourceSequence: Long,
+    val senderUid: String,
+    val senderUin: Long,
+    val senderName: String,
+    val summary: String
+)
+
 data class AioWalletPreview(
     val title: String = "",
     val desc: String = "",
@@ -101,14 +110,14 @@ data class AioMessage(
     val senderName: String = "",
     val badges: List<AioMessageBadge> = emptyList(),
     val showTimeDivider: Boolean = false,
-    val timeDividerText: String = "",
     val forwardPreview: AioForwardPreview? = null,
     val arkPreview: AioArkPreview? = null,
     val walletPreview: AioWalletPreview? = null,
     val media: AioMediaSpec? = null,
     val avatar: AvatarSpec? = null,
     val msgRecordRef: WeakReference<Any>? = null,
-    val itemViewRef: WeakReference<View>? = null
+    val itemViewRef: WeakReference<View>? = null,
+    val replyPreview: AioReplyPreview? = null
 ) {
     val sortTime: Long
         get() = when {

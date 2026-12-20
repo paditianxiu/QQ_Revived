@@ -28,6 +28,7 @@ import me.padi.qqlite.revived.shared.model.aio.AioMessage
 import me.padi.qqlite.revived.shared.model.aio.AioMessageBadge
 import me.padi.qqlite.revived.shared.model.aio.AioMessageKind
 import me.padi.qqlite.revived.shared.model.aio.AioPeer
+import me.padi.qqlite.revived.shared.model.aio.AioReplyPreview
 import me.padi.qqlite.revived.shared.model.aio.AioWalletPreview
 import me.padi.qqlite.revived.shared.model.aio.usableOriginalImagePath
 import me.padi.qqlite.revived.shared.model.home.AvatarSpec
@@ -40,8 +41,6 @@ import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
-import java.text.DateFormat
-import java.util.Date
 import java.util.IdentityHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
@@ -130,6 +129,7 @@ internal data class AioHookState(
     val fromRoleInfoColorGetter: Method?,
     val elementTypeGetter: Method,
     val textElementGetter: Method,
+    val replyElementGetter: Method?,
     val picElementGetter: Method,
     val arkElementGetter: Method,
     val multiForwardElementGetter: Method,
@@ -285,10 +285,10 @@ internal data class AioHookState(
                 senderName = senderName,
                 badges = badges,
                 showTimeDivider = showTimeDivider,
-                timeDividerText = formatTimeDividerText(msgTime),
                 forwardPreview = parsed.forwardPreview,
                 arkPreview = parsed.arkPreview,
                 walletPreview = parsed.walletPreview,
+                replyPreview = parsed.replyPreview,
                 media = parsed.media,
                 avatar = senderAvatar(senderUid, senderUin, hostFragment),
                 msgRecordRef = WeakReference(msgRecord),
@@ -1366,6 +1366,7 @@ internal data class AioHookState(
         var forwardPreview: AioForwardPreview? = null
         var arkPreview: AioArkPreview? = null
         var walletPreview: AioWalletPreview? = null
+        var replyPreview: AioReplyPreview? = null
         var hasTip = false
 
         elements.filterNotNull().forEach { element ->
@@ -1375,6 +1376,9 @@ internal data class AioHookState(
             textElementGetter.invokeAny(element)?.let { textElement ->
                 textContentGetter.invokeString(textElement)?.takeIf { it.isNotBlank() }
                     ?.let(textParts::add)
+            }
+            if (replyPreview == null) {
+                replyPreview = replyElementGetter?.invokeAny(element)?.let(::parseReplyPreview)
             }
             arkElementGetter.invokeAny(element)?.let { ark ->
                 val preview = parseArkPreview(ark)
@@ -1437,6 +1441,7 @@ internal data class AioHookState(
                 rawKind == AioMessageKind.Wallet -> AioMessageKind.Wallet
                 looksLikeWalletFallback(mergedText) -> AioMessageKind.Wallet
                 textParts.isNotEmpty() -> AioMessageKind.Text
+                replyPreview != null -> AioMessageKind.Reply
                 hasTip -> AioMessageKind.Tip
                 else -> AioMessageKind.Unsupported
             }
@@ -1457,7 +1462,38 @@ internal data class AioHookState(
             media = media,
             forwardPreview = forwardPreview,
             arkPreview = arkPreview,
-            walletPreview = walletPreview
+            walletPreview = walletPreview,
+            replyPreview = replyPreview
+        )
+    }
+
+    private fun parseReplyPreview(reply: Any): AioReplyPreview {
+        val senderUid = (reply.findFieldValue("senderUidStr") as? String).orEmpty().trim()
+        val senderUin = (reply.findFieldValue("senderUid") as? Long) ?: 0L
+        val senderName = (reply.findFieldValue("anonymousNickName") as? String)?.trim()
+            ?.takeIf(String::isNotBlank)
+            ?: readMemberInfoDisplayName(AioRuntimeStore.findMemberInfo(senderUid)).orEmpty()
+        val hostText = (reply.findFieldValue("sourceMsgText") as? String).orEmpty().trim()
+        val elements = (reply.findFieldValue("sourceMsgTextElems") as? Iterable<*>)
+            ?.filterNotNull().orEmpty()
+        val elementSummary = elements.joinToString("") { element ->
+            when {
+                element.findFieldValue("picElem") != null -> "[图片]"
+                element.findFieldValue("faceElem") != null -> "[表情]"
+                else -> (element.findFieldValue("textElemContent") as? String).orEmpty()
+            }
+        }.trim()
+        val hasPicture = reply.findFieldValue("sourceMsgIsIncPic") == true || "[图片]" in elementSummary
+        val summary = hostText.ifBlank { elementSummary }
+        val sourceId = (reply.findFieldValue("sourceMsgIdInRecords") as? Long)?.takeIf { it != 0L }
+            ?: (reply.findFieldValue("replayMsgId") as? Long) ?: 0L
+        return AioReplyPreview(
+            sourceMessageId = sourceId,
+            sourceSequence = (reply.findFieldValue("replayMsgSeq") as? Long) ?: 0L,
+            senderUid = senderUid,
+            senderUin = senderUin,
+            senderName = senderName,
+            summary = if (hasPicture && "[图片]" !in summary) "$summary[图片]" else summary
         )
     }
 
@@ -2443,10 +2479,6 @@ internal data class AioHookState(
         return (watchMsgShowTimeStampFlagField?.get(data) as? Boolean) == true
     }
 
-    private fun formatTimeDividerText(msgTime: Long): String {
-        return formatMessageClock(msgTime)
-    }
-
     private fun buildMessageKey(
         msgId: Long,
         msgSeq: Long,
@@ -2470,7 +2502,7 @@ internal data class AioHookState(
             AioMessageKind.Voice -> "语音"
             AioMessageKind.File -> "文件"
             AioMessageKind.Tip -> "系统提示"
-            AioMessageKind.Text -> ""
+            AioMessageKind.Text, AioMessageKind.Reply -> ""
             else -> rawKind.takeIf { it != AioMessageKind.Unsupported }
                 ?.let { "[${it.displayName}]" }
                 ?: "暂不支持的消息类型 $msgType"
@@ -2488,12 +2520,6 @@ internal data class AioHookState(
             }
         }
         return target
-    }
-
-    private fun formatMessageClock(value: Long): String {
-        if (value <= 0L) return ""
-        val millis = if (value > 100_000_000_000L) value else value * 1000L
-        return DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(millis))
     }
 
     private fun View.clearHostDraftText() {
@@ -2540,7 +2566,8 @@ internal data class AioHookState(
         val media: AioMediaSpec? = null,
         val forwardPreview: AioForwardPreview? = null,
         val arkPreview: AioArkPreview? = null,
-        val walletPreview: AioWalletPreview? = null
+        val walletPreview: AioWalletPreview? = null,
+        val replyPreview: AioReplyPreview? = null
     )
 
     companion object {
@@ -2841,6 +2868,7 @@ internal data class AioHookState(
                 fromRoleInfoColorGetter = fromRoleInfoClass?.optionalMethod("getColor"),
                 elementTypeGetter = msgElementClass.requiredMethod("getElementType"),
                 textElementGetter = msgElementClass.requiredMethod("getTextElement"),
+                replyElementGetter = msgElementClass.optionalMethod("getReplyElement"),
                 picElementGetter = msgElementClass.requiredMethod("getPicElement"),
                 arkElementGetter = msgElementClass.requiredMethod("getArkElement"),
                 multiForwardElementGetter = msgElementClass.requiredMethod("getMultiForwardMsgElement"),

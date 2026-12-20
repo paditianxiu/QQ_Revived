@@ -1,6 +1,9 @@
 package me.padi.qqlite.revived.compose.screens.aio
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
 import android.net.Uri
@@ -64,6 +67,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -92,6 +96,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
@@ -124,6 +129,7 @@ import me.padi.qqlite.revived.shared.model.aio.AioMessage
 import me.padi.qqlite.revived.shared.model.aio.AioMessageBadge
 import me.padi.qqlite.revived.shared.model.aio.AioMessageKind
 import me.padi.qqlite.revived.shared.model.aio.AioPeer
+import me.padi.qqlite.revived.shared.model.aio.AioReplyPreview
 import me.padi.qqlite.revived.shared.model.aio.usableOriginalImagePath
 import me.padi.qqlite.revived.shared.model.home.AvatarSpec
 import me.padi.qqlite.revived.shared.model.ui.AioWindowInfo
@@ -148,9 +154,10 @@ import top.yukonga.miuix.kmp.window.WindowBottomSheet
 import top.yukonga.miuix.kmp.window.WindowDialog
 import top.yukonga.miuix.kmp.window.WindowListPopup
 import java.io.File
-import java.text.DateFormat
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.roundToInt
 import android.graphics.Color as AndroidColor
@@ -460,6 +467,7 @@ private fun AioMessageList(
     modifier: Modifier = Modifier
 ) {
     val snapshotMessages = messages.itemSnapshotList.items
+    val today = rememberChatDay()
     val listState = rememberLazyListState()
     var didInitialScroll by remember { mutableStateOf(false) }
     val restoreMessageKey = remember { initialFirstVisibleMessageKey }
@@ -592,6 +600,10 @@ private fun AioMessageList(
                 AioMessageRow(
                     message = message,
                     previousMessage = previousMessage,
+                    today = today,
+                    replyPreview = remember(message.replyPreview, snapshotMessages) {
+                        message.replyPreview?.resolveFrom(snapshotMessages)
+                    },
                     renderRevision = renderRevision,
                     controller = controller,
                     onClickMessage = { clicked ->
@@ -649,6 +661,8 @@ private fun LoadOlderIndicator(loading: Boolean) {
 private fun AioMessageRow(
     message: AioMessage,
     previousMessage: AioMessage?,
+    today: ZonedDateTime,
+    replyPreview: AioReplyPreview?,
     renderRevision: Long,
     controller: AioUiController,
     onClickMessage: (AioMessage) -> Unit,
@@ -660,12 +674,12 @@ private fun AioMessageRow(
         return
     }
 
+    val eventTimeText = remember(message.msgTime, today) {
+        formatMessageEventTime(message.msgTime, today)
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
-        if (shouldShowTimeDivider(
-                message, previousMessage
-            ) && message.timeDividerText.isNotBlank()
-        ) {
-            MessageTimeDivider(message.timeDividerText)
+        if (eventTimeText != null && shouldShowTimeDivider(message, previousMessage)) {
+            MessageTimeDivider(eventTimeText)
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -693,6 +707,7 @@ private fun AioMessageRow(
                 )
                 MessageBubble(
                     message = message,
+                    replyPreview = replyPreview,
                     renderRevision = renderRevision,
                     controller = controller,
                     onClickMessage = onClickMessage,
@@ -701,6 +716,7 @@ private fun AioMessageRow(
                 )
                 MessageTypeCard(
                     message = message,
+                    eventTimeText = eventTimeText ?: "时间未知",
                     alignEnd = message.isSelf,
                     modifier = Modifier.padding(top = 2.dp)
                 )
@@ -734,22 +750,45 @@ private fun normalizeMessageEpochSeconds(value: Long): Long {
     return if (value > 100_000_000_000L) value / 1000L else value
 }
 
-private fun formatFullMessageEventTime(message: AioMessage): String {
-    val rawTime = when {
-        message.msgTime > 0L -> message.msgTime
-        message.sortTime > 0L -> message.sortTime
-        else -> 0L
+@Composable
+private fun rememberChatDay(): ZonedDateTime {
+    val context = LocalContext.current
+    val day by produceState(ZonedDateTime.now().truncatedTo(ChronoUnit.DAYS), context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                value = ZonedDateTime.now().truncatedTo(ChronoUnit.DAYS)
+            }
+        }
+        val filter = IntentFilter(Intent.ACTION_DATE_CHANGED).apply {
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        value = ZonedDateTime.now().truncatedTo(ChronoUnit.DAYS)
+        awaitDispose { context.unregisterReceiver(receiver) }
     }
-    if (rawTime <= 0L) return "时间未知"
-    val millis = if (rawTime > 100_000_000_000L) rawTime else rawTime * 1000L
-    return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(millis))
+    return day
+}
+
+private val TODAY_MESSAGE_TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+private val DATED_MESSAGE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT)
+
+private fun formatMessageEventTime(value: Long, today: ZonedDateTime): String? {
+    if (value <= 0L) return null
+    val instant = if (value > 100_000_000_000L) Instant.ofEpochMilli(value) else Instant.ofEpochSecond(value)
+    val messageTime = instant.atZone(today.zone)
+    val formatter = if (messageTime.toLocalDate() == today.toLocalDate()) TODAY_MESSAGE_TIME else DATED_MESSAGE_TIME
+    return formatter.format(messageTime)
 }
 
 @Composable
 private fun MessageTypeCard(
-    message: AioMessage, alignEnd: Boolean, modifier: Modifier = Modifier
+    message: AioMessage,
+    eventTimeText: String,
+    alignEnd: Boolean,
+    modifier: Modifier = Modifier
 ) {
-    val eventTimeText = formatFullMessageEventTime(message)
+    val type = if (message.replyPreview == null) message.renderKind else AioMessageKind.Reply
     Box(modifier = modifier) {
         Box(
             modifier = Modifier
@@ -765,7 +804,7 @@ private fun MessageTypeCard(
                 .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
             Text(
-                text = "${message.renderKind.displayName}  $eventTimeText",
+                text = "${type.displayName}  $eventTimeText",
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 fontSize = 10.sp,
                 maxLines = 1,
@@ -820,6 +859,7 @@ private fun MessageMetaLine(
 @Composable
 private fun MessageBubble(
     message: AioMessage,
+    replyPreview: AioReplyPreview?,
     renderRevision: Long,
     controller: AioUiController,
     onClickMessage: (AioMessage) -> Unit,
@@ -859,8 +899,13 @@ private fun MessageBubble(
             }
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
+            replyPreview?.let { preview ->
+                ReplyMessagePreview(preview, contentColor)
+                if (message.renderKind != AioMessageKind.Reply) Spacer(Modifier.height(7.dp))
+            }
             when (message.renderKind) {
                 AioMessageKind.Text -> TextMessageContent(message, contentColor)
+                AioMessageKind.Reply -> Unit
                 AioMessageKind.Call -> CallMessageContent(message, contentColor)
                 AioMessageKind.Image, AioMessageKind.Giphy -> ImageMessageContent(
                     message = message,
@@ -877,7 +922,7 @@ private fun MessageBubble(
                 AioMessageKind.MultiMsgForward -> MultiForwardMessageContent(message, contentColor)
                 AioMessageKind.Wallet -> WalletMessageContent(message, contentColor)
                 AioMessageKind.ArkStruct -> ArkMessageContent(message, contentColor)
-                AioMessageKind.Unsupported, AioMessageKind.Unknown, AioMessageKind.Null, AioMessageKind.Mix, AioMessageKind.Struct, AioMessageKind.Reply, AioMessageKind.StructLongMsg, AioMessageKind.Gift, AioMessageKind.TextGift, AioMessageKind.OnlineFile, AioMessageKind.FaceBubble, AioMessageKind.ShareLocation, AioMessageKind.OnlineFolder, AioMessageKind.Prologue -> UnsupportedMessageContent(
+                AioMessageKind.Unsupported, AioMessageKind.Unknown, AioMessageKind.Null, AioMessageKind.Mix, AioMessageKind.Struct, AioMessageKind.StructLongMsg, AioMessageKind.Gift, AioMessageKind.TextGift, AioMessageKind.OnlineFile, AioMessageKind.FaceBubble, AioMessageKind.ShareLocation, AioMessageKind.OnlineFolder, AioMessageKind.Prologue -> UnsupportedMessageContent(
                     message = message,
                     renderRevision = renderRevision,
                     controller = controller,
@@ -891,6 +936,54 @@ private fun MessageBubble(
             modifier = Modifier.matchParentSize().pointerInput(message.key) {
                 detectTapGestures(onTap = { onTap() }, onLongPress = { onLongPress(it) })
             }
+        )
+    }
+}
+
+private fun AioReplyPreview.resolveFrom(messages: List<AioMessage>): AioReplyPreview {
+    val original = messages.firstOrNull { sourceMessageId != 0L && it.msgId == sourceMessageId }
+        ?: messages.firstOrNull { sourceSequence > 0L && it.msgSeq == sourceSequence }
+    val sender = original ?: messages.lastOrNull {
+        (senderUid.isNotBlank() && it.senderUid == senderUid) ||
+            (senderUin > 0L && it.senderUin == senderUin)
+    }
+    val displayName = sender?.senderName?.takeUnless { it == sender.senderUid }.orEmpty()
+    return copy(
+        senderName = senderName.ifBlank { displayName },
+        summary = summary.ifBlank {
+            original?.text?.takeIf(String::isNotBlank)
+                ?: original?.let { "[${it.renderKind.displayName}]" }
+                ?: "原消息内容不可用"
+        }
+    )
+}
+
+@Composable
+private fun ReplyMessagePreview(preview: AioReplyPreview, contentColor: Color) {
+    val name = preview.senderName.ifBlank {
+        preview.senderUin.takeIf { it > 0L }?.toString() ?: "引用消息"
+    }
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(contentColor.copy(alpha = 0.08f))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = name,
+            color = contentColor,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = preview.summary,
+            color = contentColor.copy(alpha = 0.8f),
+            fontSize = 12.sp,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -2224,12 +2317,6 @@ private fun formatFileSize(bytes: Long): String {
     if (kb < 1024f) return "%.1f KB".format(kb)
     val mb = kb / 1024f
     return "%.1f MB".format(mb)
-}
-
-private fun formatMessageTime(value: Long): String {
-    if (value <= 0L) return ""
-    val millis = if (value > 100_000_000_000L) value else value * 1000L
-    return DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(millis))
 }
 
 @Composable

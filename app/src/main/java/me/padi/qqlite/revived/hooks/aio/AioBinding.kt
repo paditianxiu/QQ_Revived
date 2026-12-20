@@ -782,7 +782,11 @@ internal class AioBinding(
             } else {
                 media
             }
-            nextByKey[message.key] = message.copy(media = updatedMedia, itemViewRef = null)
+            nextByKey[message.key] = message.copy(
+                media = updatedMedia,
+                itemViewRef = null,
+                replyPreview = message.replyPreview ?: previousByKey[message.key]?.replyPreview
+            )
         }
 
         val nextRows = nextByKey.values
@@ -1514,8 +1518,8 @@ private fun AioMessage.completenessScore(): Int {
     if (rawKind != AioMessageKind.Unsupported) score += 1
     if (senderName.isNotBlank()) score += 1
     if (badges.isNotEmpty()) score += 2
+    if (replyPreview != null) score += 2
     if (showTimeDivider) score += 1
-    if (timeDividerText.isNotBlank()) score += 1
     return score
 }
 
@@ -1558,10 +1562,10 @@ private fun AioMessage.sameUi(other: AioMessage): Boolean {
         senderName == other.senderName &&
         badges == other.badges &&
         showTimeDivider == other.showTimeDivider &&
-        timeDividerText == other.timeDividerText &&
         forwardPreview == other.forwardPreview &&
         arkPreview == other.arkPreview &&
         walletPreview == other.walletPreview &&
+        replyPreview == other.replyPreview &&
         media == other.media &&
         avatar?.stableKey() == other.avatar?.stableKey()
 }
