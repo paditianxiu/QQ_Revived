@@ -37,7 +37,8 @@ internal interface AioUiController {
     fun reloadEmotionPreview(view: View, item: AioEmotionItem)
     fun loadOlderMessages()
     fun syncHostVisibleMessages(messageKeys: List<String>)
-    fun updateScrollSnapshot(firstVisibleMessageKey: String?, firstVisibleMessageOffset: Int)
+    fun updateScrollSnapshot(firstVisibleMessageKey: String, firstVisibleMessageOffset: Int)
+    fun consumeScrollToBottomRequest(request: Long): Boolean
     fun copyMessageText(message: AioMessage, clipboardManager: ClipboardManager): Boolean
     fun clickMessage(message: AioMessage, onPreviewFallback: () -> Unit)
     fun doubleTapAvatar(message: AioMessage)

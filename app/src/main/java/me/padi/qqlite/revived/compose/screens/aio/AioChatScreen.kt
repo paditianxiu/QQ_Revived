@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -452,11 +453,6 @@ private fun AioMessageList(
     modifier: Modifier = Modifier
 ) {
     val snapshotMessages = messages.itemSnapshotList.items
-    if (snapshotMessages.isEmpty()) {
-        AioEmptyMessages(modifier)
-        return
-    }
-
     val listState = rememberLazyListState()
     var didInitialScroll by remember { mutableStateOf(false) }
     val restoreMessageKey = remember { initialFirstVisibleMessageKey }
@@ -472,7 +468,7 @@ private fun AioMessageList(
                 restoreMessageKey?.let { key -> snapshotMessages.indexOfFirst { it.key == key } }
                     ?.takeIf { it >= 0 }
             if (restoredIndex != null) {
-                listState.scrollToItem(restoredIndex, restoreMessageOffset)
+                listState.scrollToItem(restoredIndex + 1, restoreMessageOffset)
             } else {
                 listState.scrollToItem(messages.itemCount)
             }
@@ -494,13 +490,12 @@ private fun AioMessageList(
     LaunchedEffect(snapshotMessages.lastOrNull()?.key, messages.itemCount, loadingOlder, didInitialScroll) {
         val lastMessage = snapshotMessages.lastOrNull()
         val currentTailKey = lastMessage?.key
-        if (!didInitialScroll || currentTailKey == null) {
-            previousTailMessageKey = currentTailKey
-            return@LaunchedEffect
-        }
+        if (currentTailKey == null) return@LaunchedEffect
         val previousTailKey = previousTailMessageKey
         previousTailMessageKey = currentTailKey
-        if (loadingOlder || previousTailKey == null || currentTailKey == previousTailKey) {
+        if (!didInitialScroll || loadingOlder || previousTailKey == null ||
+            currentTailKey == previousTailKey || snapshotMessages.none { it.key == previousTailKey }
+        ) {
             return@LaunchedEffect
         }
         val totalItems = listState.layoutInfo.totalItemsCount
@@ -510,11 +505,13 @@ private fun AioMessageList(
         }
     }
 
-    LaunchedEffect(scrollToBottomRequest, messages.itemCount, didInitialScroll) {
+    LaunchedEffect(scrollToBottomRequest, didInitialScroll, snapshotMessages.isNotEmpty()) {
         if (scrollToBottomRequest <= 0L || !didInitialScroll || messages.itemCount == 0) {
             return@LaunchedEffect
         }
-        listState.animateScrollToItem(messages.itemCount)
+        if (controller.consumeScrollToBottomRequest(scrollToBottomRequest)) {
+            listState.animateScrollToItem(messages.itemCount)
+        }
     }
 
     LaunchedEffect(listState, messages.itemCount, didInitialScroll) {
@@ -527,16 +524,10 @@ private fun AioMessageList(
         }.distinctUntilChanged().collect(controller::syncHostVisibleMessages)
     }
 
-    LaunchedEffect(listState, didInitialScroll, messages.itemCount) {
-        if (!didInitialScroll || messages.itemCount == 0) return@LaunchedEffect
-        snapshotFlow {
-            listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
-                item.key != "aio-load-older" && item.key != "aio-bottom-spacer"
-            }?.let { item ->
-                (item.key as? String) to item.offset
-            }
-        }.distinctUntilChanged().collect { snapshot ->
-            controller.updateScrollSnapshot(snapshot?.first, snapshot?.second ?: 0)
+    LaunchedEffect(listState, didInitialScroll) {
+        if (!didInitialScroll) return@LaunchedEffect
+        snapshotFlow { listState.visibleMessageAnchor() }.collect { anchor ->
+            anchor?.let { (key, offset) -> controller.updateScrollSnapshot(key, offset) }
         }
     }
 
@@ -561,16 +552,18 @@ private fun AioMessageList(
             listState.isScrollInProgress && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 && listState.layoutInfo.totalItemsCount > listState.layoutInfo.visibleItemsInfo.size
         }.distinctUntilChanged().filter { it }.collect {
             if (loadOlderArmed && !loadingOlder) {
-                val anchorItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
-                    item.key != "aio-load-older" && item.key != "aio-bottom-spacer"
-                }
-                anchoredFirstMessageKey =
-                    anchorItem?.key as? String ?: snapshotMessages.firstOrNull()?.key
-                anchoredFirstVisibleOffset = anchorItem?.offset ?: 0
+                val anchor = listState.visibleMessageAnchor()
+                anchoredFirstMessageKey = anchor?.first ?: snapshotMessages.firstOrNull()?.key
+                anchoredFirstVisibleOffset = anchor?.second ?: 0
                 loadOlderArmed = false
                 controller.loadOlderMessages()
             }
         }
+    }
+
+    if (snapshotMessages.isEmpty()) {
+        AioEmptyMessages(modifier)
+        return
     }
 
     LazyColumn(
@@ -594,7 +587,14 @@ private fun AioMessageList(
                     previousMessage = previousMessage,
                     renderRevision = renderRevision,
                     controller = controller,
-                    onPreviewMessage = onPreviewMessage,
+                    onClickMessage = { clicked ->
+                        listState.visibleMessageAnchor()?.let { (key, offset) ->
+                            controller.updateScrollSnapshot(key, offset)
+                        }
+                        controller.clickMessage(clicked) {
+                            if (clicked.media.displayPathForImagePreview() != null) onPreviewMessage(clicked)
+                        }
+                    },
                     onLongPressMessage = onLongPressMessage,
                     windowInfo = windowInfo
                 )
@@ -604,6 +604,15 @@ private fun AioMessageList(
             Spacer(modifier = Modifier.height(6.dp))
         }
     }
+}
+
+private fun LazyListState.visibleMessageAnchor(): Pair<String, Int>? {
+    val index = firstVisibleItemIndex
+    val anchor = layoutInfo.visibleItemsInfo.firstOrNull { item ->
+        item.index >= index && item.key is String &&
+            item.key != "aio-load-older" && item.key != "aio-bottom-spacer"
+    } ?: return null
+    return (anchor.key as String) to if (anchor.index == index) firstVisibleItemScrollOffset else -anchor.offset
 }
 
 @Composable
@@ -637,7 +646,7 @@ private fun AioMessageRow(
     previousMessage: AioMessage?,
     renderRevision: Long,
     controller: AioUiController,
-    onPreviewMessage: (AioMessage) -> Unit,
+    onClickMessage: (AioMessage) -> Unit,
     onLongPressMessage: (AioMessage, IntOffset) -> Unit,
     windowInfo: AioWindowInfo,
 ) {
@@ -681,7 +690,7 @@ private fun AioMessageRow(
                     message = message,
                     renderRevision = renderRevision,
                     controller = controller,
-                    onPreviewMessage = onPreviewMessage,
+                    onClickMessage = onClickMessage,
                     onLongPressMessage = onLongPressMessage,
                     modifier = Modifier.widthIn(max = windowInfo.bubbleMaxWidth)
                 )
@@ -808,7 +817,7 @@ private fun MessageBubble(
     message: AioMessage,
     renderRevision: Long,
     controller: AioUiController,
-    onPreviewMessage: (AioMessage) -> Unit,
+    onClickMessage: (AioMessage) -> Unit,
     onLongPressMessage: (AioMessage, IntOffset) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -825,9 +834,7 @@ private fun MessageBubble(
 
     var bubblePositionInWindow by remember(message.key) { mutableStateOf(Offset.Zero) }
     val onTap by rememberUpdatedState {
-        controller.clickMessage(message) {
-            if (message.media.displayPathForImagePreview() != null) onPreviewMessage(message)
-        }
+        onClickMessage(message)
     }
     val onLongPress by rememberUpdatedState { pressOffset: Offset ->
         onLongPressMessage(

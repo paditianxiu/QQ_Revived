@@ -514,7 +514,7 @@ internal class AioBinding(
         }
     }
 
-    override fun updateScrollSnapshot(firstVisibleMessageKey: String?, firstVisibleMessageOffset: Int) {
+    override fun updateScrollSnapshot(firstVisibleMessageKey: String, firstVisibleMessageOffset: Int) {
         if (currentState.firstVisibleMessageKey == firstVisibleMessageKey &&
             currentState.firstVisibleMessageOffset == firstVisibleMessageOffset
         ) {
@@ -526,6 +526,15 @@ internal class AioBinding(
                 firstVisibleMessageOffset = firstVisibleMessageOffset
             )
         }
+    }
+
+    override fun consumeScrollToBottomRequest(request: Long): Boolean {
+        val state = currentState
+        if (request != state.scrollToBottomRequest || request <= state.consumedScrollToBottomRequest) {
+            return false
+        }
+        updateState { it.copy(consumedScrollToBottomRequest = request) }
+        return true
     }
 
     override fun copyMessageText(message: AioMessage, clipboardManager: ClipboardManager): Boolean {
@@ -698,7 +707,8 @@ internal class AioBinding(
         updateState { state ->
             state.copy(
                 firstVisibleMessageKey = null,
-                firstVisibleMessageOffset = 0
+                firstVisibleMessageOffset = 0,
+                consumedScrollToBottomRequest = state.scrollToBottomRequest
             )
         }
     }

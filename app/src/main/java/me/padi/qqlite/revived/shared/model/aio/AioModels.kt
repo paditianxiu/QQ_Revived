@@ -26,6 +26,7 @@ data class AioUiState(
     val emotionCategories: List<AioEmotionCategory> = emptyList(),
     val renderRevision: Long = 0L,
     val scrollToBottomRequest: Long = 0L,
+    val consumedScrollToBottomRequest: Long = 0L,
     val longPressMenu: AioLongPressMenuState? = null,
     val firstVisibleMessageKey: String? = null,
     val firstVisibleMessageOffset: Int = 0,
