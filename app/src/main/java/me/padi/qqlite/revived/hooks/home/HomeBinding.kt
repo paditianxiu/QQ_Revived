@@ -127,6 +127,11 @@ internal class HomeBinding(
         return postQZoneComment(currentRow, text)
     }
 
+    override fun openQZoneNotifications(): Boolean {
+        val fragment = currentState.qzoneFeeds.firstOrNull()?.fragmentRef?.get() ?: hostFragmentRef.get()
+        return QZoneNotificationsHook.open(fragment)
+    }
+
     override fun openQZoneVideo(row: QZoneFeedRow, anchor: View): Boolean {
         return openQZoneVideo(anchor.context, row, anchor)
     }

@@ -26,6 +26,7 @@ import me.padi.qqlite.revived.hooks.common.WatchUiHook
 import me.padi.qqlite.revived.hooks.home.ContactNotificationsHook
 import me.padi.qqlite.revived.hooks.home.HomeComposeHook
 import me.padi.qqlite.revived.hooks.home.HomeRecentMenuHook
+import me.padi.qqlite.revived.hooks.home.QZoneNotificationsHook
 import me.padi.qqlite.revived.hooks.qav.QavComposeHook
 import java.lang.reflect.Constructor
 import java.lang.reflect.Method
@@ -53,6 +54,7 @@ class ModuleMainKt : XposedModule() {
         VideoReportHiddenApiHook,
         HomeComposeHook,
         ContactNotificationsHook,
+        QZoneNotificationsHook,
         HomeRecentMenuHook,
         AioComposeHook,
         QavComposeHook,

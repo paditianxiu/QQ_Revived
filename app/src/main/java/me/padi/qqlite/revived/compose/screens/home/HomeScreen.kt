@@ -1,6 +1,7 @@
 package me.padi.qqlite.revived.compose.screens.home
 
 import android.widget.ImageView
+import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.Message
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.DynamicFeed
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -102,6 +104,7 @@ import me.padi.qqlite.revived.shared.model.home.coerceInHome
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -244,7 +247,9 @@ internal fun HomeScreen(controller: HomeUiController) {
                                 .padding(horizontal = windowInfo.contentPadding)
                         ) {
                             if (pages.isEmpty()) {
-                                Box(Modifier.fillMaxSize().padding(verticalPadding)) {
+                                Box(Modifier
+                                    .fillMaxSize()
+                                    .padding(verticalPadding)) {
                                     MiuixLoadingState("正在加载首页")
                                 }
                             } else {
@@ -312,6 +317,7 @@ private fun HomeTopBar(
     backdrop: Backdrop,
 ) {
     val pageTitle = currentPage?.title ?: "首页"
+    val context = LocalContext.current
     val uiMode = currentUiMode()
     val contentColor = when (uiMode) {
         RevivedUiMode.Miuix -> MiuixTheme.colorScheme.onSurface
@@ -338,6 +344,22 @@ private fun HomeTopBar(
                 HostAppIcon(modifier = Modifier.padding(start = appBarEdgePadding))
             },
             actions = {
+                if (currentPage?.title == "动态") {
+                    IconButton(
+                        modifier = Modifier.padding(end = 4.dp),
+                        onClick = {
+                            if (!controller.openQZoneNotifications()) {
+                                Toast.makeText(context, "暂时无法打开动态消息", Toast.LENGTH_SHORT)
+                                    .show()
+                            }
+                        }) {
+                        Icon(
+                            Icons.Outlined.Notifications,
+                            contentDescription = "动态消息",
+                            tint = contentColor
+                        )
+                    }
+                }
                 HomeProfileAvatar(
                     controller = controller,
                     profile = profile,
@@ -387,7 +409,9 @@ private fun HomeContent(
     backgroundColor: Color
 ) {
     if (currentPage == null || uiState.isPageDataLoading(currentPage)) {
-        Box(Modifier.fillMaxSize().padding(barPadding)) {
+        Box(Modifier
+            .fillMaxSize()
+            .padding(barPadding)) {
             MiuixLoadingState("正在加载${currentPage?.title ?: "首页"}")
         }
         return
@@ -397,7 +421,9 @@ private fun HomeContent(
         "联系人" -> ContactsPage(controller, uiState, windowInfo, barPadding, backgroundColor)
         "动态" -> QZoneFeedPage(controller, uiState, windowInfo, barPadding)
         "我的" -> ProfileActionsPage(controller, uiState, windowInfo, barPadding)
-        else -> Box(Modifier.fillMaxSize().padding(barPadding)) {
+        else -> Box(Modifier
+            .fillMaxSize()
+            .padding(barPadding)) {
             MiuixEmptyState("暂无页面")
         }
     }

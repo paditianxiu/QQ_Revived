@@ -11,14 +11,10 @@ import android.widget.ImageView
 import me.padi.qqlite.revived.hooks.common.findTargetClass
 import me.padi.qqlite.revived.shared.model.home.AvatarSpec
 import me.padi.qqlite.revived.shared.model.home.ContactRow
-import me.padi.qqlite.revived.shared.model.home.PictureSpec
-import me.padi.qqlite.revived.shared.model.home.PictureUrlSpec
 import me.padi.qqlite.revived.shared.model.home.QZoneComment
 import me.padi.qqlite.revived.shared.model.home.QZoneFeedRow
 import me.padi.qqlite.revived.shared.model.home.RecentRow
 import me.padi.qqlite.revived.shared.model.home.SelfActionRow
-import me.padi.qqlite.revived.shared.model.home.normalizedImageValue
-import java.io.File
 import java.lang.ref.WeakReference
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
@@ -136,7 +132,7 @@ internal data class HomeHookState(
                 uin,
                 WeakReference(fragment),
                 user?.qZoneAvatarUrl()?.takeIf { uid.isBlank() && uin <= 0L }),
-            pictures = pictureInfo?.extractPictures().orEmpty(),
+            pictures = pictureInfo?.extractQZonePictures().orEmpty(),
             totalPictureCount = pictureInfo?.extractPictureCount() ?: 0,
             rawFeed = feed,
             fragmentRef = WeakReference(fragment),
@@ -294,46 +290,10 @@ internal data class HomeHookState(
         }
     }
 
-    private fun Any.extractPictures(): List<PictureSpec> {
-        val pics = findFieldValue("pics") as? List<*> ?: return emptyList()
-        return pics.mapNotNull { item ->
-            item ?: return@mapNotNull null
-            val local = (item.findFieldValue("localFileUrl") as? String)
-                ?.takeIf { it.isNotBlank() && File(it).isFile }
-            val largeUrls = listOfNotNull(
-                (item.findFieldValue("originUrl") ?: item.invokeNoArg("getOriginUrl"))?.toPictureUrlSpec(),
-                (item.findFieldValue("bigUrl") ?: item.invokeNoArg("getBigUrl"))?.toPictureUrlSpec()
-            )
-            val urls = listOfNotNull(item.findFieldValue("currentUrl"), item.invokeNoArg("getCurrentUrl"))
-                .mapNotNull { it.toPictureUrlSpec() } + largeUrls.asReversed() +
-                listOfNotNull(item.invokeNoArg("getPicUrlDec")?.toPictureUrlSpec())
-            val urlsByValue = urls.mapNotNull { it.value.normalizedImageValue() }.distinct()
-            val available = listOfNotNull(local) + urlsByValue
-            val first = available.firstOrNull() ?: return@mapNotNull null
-            PictureSpec(
-                value = first,
-                isLocalFile = first == local,
-                width = urls.firstOrNull()?.width ?: 0,
-                height = urls.firstOrNull()?.height ?: 0,
-                alternateValues = available.drop(1).filterNot { it == first },
-                largeImageValues = largeUrls.mapNotNull { it.value.normalizedImageValue() }.distinct()
-            )
-        }
-    }
-
     private fun Any.extractPictureCount(): Int {
         val uploaded = (findFieldValue("uploadnum") as? Number)?.toInt() ?: 0
         val entries = (findFieldValue("pics") as? List<*>)?.size ?: 0
         return maxOf(uploaded, entries)
-    }
-
-    private fun Any.toPictureUrlSpec(): PictureUrlSpec? {
-        val url = findFieldValue("url")?.toString()?.takeIf { it.isNotBlank() } ?: return null
-        return PictureUrlSpec(
-            value = url,
-            width = (findFieldValue("width") as? Number)?.toInt() ?: 0,
-            height = (findFieldValue("height") as? Number)?.toInt() ?: 0
-        )
     }
 
     fun createSelfRows(fragment: Any?): List<SelfActionRow> {

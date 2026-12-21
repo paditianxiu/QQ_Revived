@@ -563,7 +563,7 @@ private fun QZoneVideoPreview(
 }
 
 @Composable
-private fun QZoneMediaImage(picture: PictureSpec?, placeholderIcon: ImageVector) {
+internal fun QZoneMediaImage(picture: PictureSpec?, placeholderIcon: ImageVector) {
     val sources = remember(picture) {
         picture?.let { (listOf(it.value) + it.alternateValues).filter(String::isNotBlank).distinct() }
             .orEmpty()
