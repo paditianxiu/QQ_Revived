@@ -121,11 +121,14 @@ data class AioMessage(
 ) {
     val sortTime: Long
         get() = when {
-            msgTime > 0L -> msgTime
+            msgTime > 0L -> normalizeMessageEpochSeconds(msgTime)
             msgSeq > 0L -> msgSeq
             else -> msgId
         }
 }
+
+internal fun normalizeMessageEpochSeconds(value: Long): Long =
+    if (value > 100_000_000_000L) value / 1000L else value
 
 enum class AioMessageKind(val value: Int) {
     Text(-1),

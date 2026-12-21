@@ -164,6 +164,8 @@ internal class AioBinding(
     fun clearTransientStateForExit() {
         cancelPendingHostAction()
         hostListSyncSequence++
+        loadOlderRequestId++
+        if (currentState.loadingOlder) updateState { it.copy(loadingOlder = false) }
         pendingEmotionDownloads.clear()
         originalImageScope.coroutineContext.cancelChildren()
         requestedOriginalImages.clear()
@@ -206,7 +208,18 @@ internal class AioBinding(
             if (rawRows.isNotEmpty() && rows.isEmpty()) return@runOnMain
             hasHostListSnapshot = true
             pendingMessages.clear()
-            applyMessages(rows, replace = true)
+            if (!currentState.loadingOlder || rows.isNotEmpty()) {
+                applyMessages(rows, replace = !currentState.loadingOlder)
+            }
+        }
+    }
+
+    fun completeOlderMessages(hostRows: List<*>?) {
+        runOnMain {
+            if (!currentState.loadingOlder) return@runOnMain
+            val rows = hostRows?.let { hookState.toMessages(it, hostFragment()) }.orEmpty()
+            if (rows.isNotEmpty()) applyMessages(rows, replace = false)
+            updateState { it.copy(loadingOlder = false) }
         }
     }
 
@@ -247,7 +260,7 @@ internal class AioBinding(
             }
             val nextRows = currentState.messages.filterNot { it.msgId in ids }
             updateState { state ->
-                state.copy(messages = nextRows, loading = false, loadingOlder = false)
+                state.copy(messages = nextRows, loading = false)
             }
             publishMessages(nextRows)
         }
@@ -477,14 +490,16 @@ internal class AioBinding(
 
     override fun loadOlderMessages() {
         val repo = hostMsgRepoRef?.get() ?: return
-        if (currentState.loadingOlder) return
+        if (currentState.loadingOlder || currentState.messages.isEmpty()) return
 
         val requestId = ++loadOlderRequestId
         updateState { state -> state.copy(loadingOlder = true) }
-        runCatching {
+        val requested = runCatching {
             hookState.requestLoadOlderMessages(repo)
         }.onFailure {
             module.logHook(Log.WARN, "AIO compose load older failed", it)
+        }.getOrDefault(false)
+        if (!requested) {
             updateState { state -> state.copy(loadingOlder = false) }
             return
         }
@@ -793,7 +808,6 @@ internal class AioBinding(
             .toList()
             .dedupeSemanticMessages()
             .sortedOldestFirst()
-            .takeLast(MAX_RENDERED_MESSAGES)
         val visibleKeys = nextRows.mapTo(HashSet()) { it.key }
         messageViewRefs.keys.retainAll(visibleKeys)
         requestedOriginalImages.retainAll(visibleKeys)
@@ -807,13 +821,12 @@ internal class AioBinding(
             } else {
                 null
             }
-            if (!state.loading && !(replace && state.loadingOlder) && !changed && peerNumber == state.peerNumber) {
+            if (!state.loading && !changed && peerNumber == state.peerNumber) {
                 state
             } else {
                 state.copy(
                     messages = nextRows,
                     loading = false,
-                    loadingOlder = state.loadingOlder && !replace,
                     peerNumber = peerNumber
                 )
             }
@@ -1096,10 +1109,9 @@ internal class AioBinding(
     }
 
     private companion object {
-        const val MAX_RENDERED_MESSAGES = 300
         const val MESSAGE_FLUSH_DELAY_MS = 48L
         const val RENDER_REFRESH_DELAY_MS = 80L
-        const val LOAD_OLDER_TIMEOUT_MS = 3000L
+        const val LOAD_OLDER_TIMEOUT_MS = 15_000L
         const val RELEASE_AIO_AFTER_BACK_DELAY_MS = 120L
         const val HOST_MEDIA_CLICK_DELAY_MS = 180L
         val HOST_LIST_SYNC_DELAYS_MS = longArrayOf(48L, 144L, 288L)

@@ -84,6 +84,8 @@ internal data class AioHookState(
     val imeTextToElementsMethod: Method?,
     val repoConstructor: Constructor<*>?,
     val repoLoadOlderMethod: Method?,
+    val repoPublishMessagesMethod: Method?,
+    val repoMessagesField: Field?,
     val repoAddLocalSendMethod: Method?,
     val repoClearMethod: Method?,
     val repoReceiveMethod: Method?,
@@ -394,9 +396,14 @@ internal data class AioHookState(
         return inputBarControllerField?.get(listVb)
     }
 
-    fun requestLoadOlderMessages(repo: Any) {
-        if (!isWatchMsgListRepo(repo)) return
-        repoLoadOlderMethod?.invoke(repo)
+    fun requestLoadOlderMessages(repo: Any): Boolean {
+        val method = repoLoadOlderMethod ?: return false
+        if (!isWatchMsgListRepo(repo)) return false
+        val rows = repoMessagesField?.get(repo) as? List<*> ?: return false
+        val firstRecord = rows.firstOrNull()?.let { msgRecordField.get(it) } ?: return false
+        if (msgIdGetter.invokeLong(firstRecord) == 0L) return false
+        method.invoke(repo)
+        return true
     }
 
     fun requestGroupMemberInfo(
@@ -2688,6 +2695,12 @@ internal data class AioHookState(
             val groupMemberListResultClass =
                 classLoader.findOptionalClass(GROUP_MEMBER_LIST_RESULT_CLASS)
             val watchMsgListRepoClass = classLoader.findOptionalClass(WATCH_MSG_LIST_REPO_CLASS)
+            val msgListRepoClass = classLoader.findOptionalClass(
+                "com.tencent.aio.part.root.panel.content.firstLevel.msglist.mvx.data.MsgListRepo"
+            )
+            val repoOperationClass = classLoader.findOptionalClass(
+                "com.tencent.aio.part.root.panel.content.firstLevel.msglist.mvx.data.IMsgListRepository\$MsgListRepoOpType"
+            )
             val watchAioListVbClass = classLoader.findOptionalClass(WATCH_AIO_LIST_VB_CLASS)
             val watchAioListVmClass = classLoader.findOptionalClass(WATCH_AIO_LIST_VM_CLASS)
             val inputBarControllerClass = classLoader.findOptionalClass(INPUT_BAR_CONTROLLER_CLASS)
@@ -2807,6 +2820,10 @@ internal data class AioHookState(
                     }
                     ?.apply { isAccessible = true },
                 repoLoadOlderMethod = watchMsgListRepoClass?.optionalMethod("D"),
+                repoPublishMessagesMethod = repoOperationClass?.let {
+                    msgListRepoClass?.optionalMethod("l", it, List::class.java, Bundle::class.java)
+                },
+                repoMessagesField = msgListRepoClass?.let { findOptionalField(it, "e") },
                 repoAddLocalSendMethod = watchMsgListRepoClass?.optionalMethod(
                     "a",
                     watchMsgItemClass
@@ -2815,9 +2832,7 @@ internal data class AioHookState(
                 repoReceiveMethod = watchMsgListRepoClass?.optionalMethod("c", List::class.java),
                 repoDeleteMethod = watchMsgListRepoClass?.optionalMethod("d", List::class.java),
                 repoUpdateMethod = watchMsgListRepoClass?.optionalMethod("g", List::class.java),
-                repoContextField = classLoader.findOptionalClass(
-                    "com.tencent.aio.part.root.panel.content.firstLevel.msglist.mvx.data.MsgListRepo"
-                )?.let { findOptionalField(it, "h") },
+                repoContextField = msgListRepoClass?.let { findOptionalField(it, "h") },
                 aioParamMethod = classLoader.findOptionalClass("com.tencent.aio.api.runtime.AIOContext")
                     ?.optionalMethod("f"),
                 aioSessionField = classLoader.findOptionalClass("com.tencent.aio.data.AIOParam")

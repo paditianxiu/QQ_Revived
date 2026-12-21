@@ -261,6 +261,30 @@ internal object AioComposeHook : BaseHook() {
                 module.logHook(Log.WARN, "AIO compose repo load older hook skipped", it)
             }
         }
+        state.repoPublishMessagesMethod?.let { method ->
+            runCatching {
+                module.intercept(method) {
+                    val repo = thisObject
+                    val operation = (args.getOrNull(0) as? Enum<*>)?.name
+                    val binding = if (operation == "LoadPrePage" || operation == "LoadPrePageFail") {
+                        resolveBindingForRepo(state, repo)
+                    } else {
+                        null
+                    }
+                    val rows = if (binding != null && operation == "LoadPrePage") {
+                        (args.getOrNull(1) as? List<*>)?.toList()
+                    } else {
+                        null
+                    }
+                    val result = proceed()
+                    binding?.completeOlderMessages(rows)
+                    result
+                }
+                installedCount++
+            }.onFailure {
+                module.logHook(Log.WARN, "AIO compose history result hook skipped", it)
+            }
+        }
         state.repoAddLocalSendMethod?.let { method ->
             runCatching {
                 module.intercept(method) {

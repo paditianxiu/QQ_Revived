@@ -45,6 +45,10 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -116,7 +120,6 @@ import com.kyant.backdrop.highlight.Highlight
 import com.github.panpf.zoomimage.CoilZoomAsyncImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filter
 import me.padi.qqlite.revived.compose.component.state.AppLoadingIndicator
 import me.padi.qqlite.revived.compose.theme.ApplyTransparentSystemBars
 import me.padi.qqlite.revived.compose.theme.RevivedTheme
@@ -130,6 +133,7 @@ import me.padi.qqlite.revived.shared.model.aio.AioMessageBadge
 import me.padi.qqlite.revived.shared.model.aio.AioMessageKind
 import me.padi.qqlite.revived.shared.model.aio.AioPeer
 import me.padi.qqlite.revived.shared.model.aio.AioReplyPreview
+import me.padi.qqlite.revived.shared.model.aio.normalizeMessageEpochSeconds
 import me.padi.qqlite.revived.shared.model.aio.usableOriginalImagePath
 import me.padi.qqlite.revived.shared.model.home.AvatarSpec
 import me.padi.qqlite.revived.shared.model.ui.AioWindowInfo
@@ -452,6 +456,7 @@ private fun AioTopBar(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun AioMessageList(
     messages: LazyPagingItems<AioMessage>,
@@ -472,9 +477,6 @@ private fun AioMessageList(
     var didInitialScroll by remember { mutableStateOf(false) }
     val restoreMessageKey = remember { initialFirstVisibleMessageKey }
     val restoreMessageOffset = remember { initialFirstVisibleMessageOffset }
-    var loadOlderArmed by remember { mutableStateOf(false) }
-    var anchoredFirstMessageKey by remember { mutableStateOf<String?>(null) }
-    var anchoredFirstVisibleOffset by remember { mutableIntStateOf(0) }
     var previousTailMessageKey by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(messages.itemCount) {
@@ -483,23 +485,12 @@ private fun AioMessageList(
                 restoreMessageKey?.let { key -> snapshotMessages.indexOfFirst { it.key == key } }
                     ?.takeIf { it >= 0 }
             if (restoredIndex != null) {
-                listState.scrollToItem(restoredIndex + 1, restoreMessageOffset)
+                listState.scrollToItem(restoredIndex, restoreMessageOffset)
             } else {
                 listState.scrollToItem(messages.itemCount)
             }
             didInitialScroll = true
         }
-    }
-
-    LaunchedEffect(snapshotMessages.firstOrNull()?.key, messages.itemCount, loadingOlder) {
-        val anchorKey = anchoredFirstMessageKey ?: return@LaunchedEffect
-        if (loadingOlder) return@LaunchedEffect
-        val newIndex = snapshotMessages.indexOfFirst { it.key == anchorKey }
-        if (newIndex >= 0) {
-            val targetIndex = (newIndex + 1).coerceAtMost(messages.itemCount)
-            listState.scrollToItem(targetIndex, anchoredFirstVisibleOffset)
-        }
-        anchoredFirstMessageKey = null
     }
 
     LaunchedEffect(snapshotMessages.lastOrNull()?.key, messages.itemCount, loadingOlder, didInitialScroll) {
@@ -534,7 +525,7 @@ private fun AioMessageList(
         snapshotFlow {
             listState.layoutInfo.visibleItemsInfo.mapNotNull { item ->
                 val key = item.key as? String
-                key?.takeUnless { it == "aio-load-older" || it == "aio-bottom-spacer" }
+                key?.takeUnless { it == "aio-bottom-spacer" }
             }
         }.distinctUntilChanged().collect(controller::syncHostVisibleMessages)
     }
@@ -546,79 +537,61 @@ private fun AioMessageList(
         }
     }
 
-    LaunchedEffect(listState, didInitialScroll, messages.itemCount) {
-        if (!didInitialScroll || messages.itemCount == 0) return@LaunchedEffect
-        snapshotFlow {
-            Triple(
-                listState.isScrollInProgress,
-                listState.firstVisibleItemIndex,
-                listState.firstVisibleItemScrollOffset
-            )
-        }.distinctUntilChanged().collect { (scrolling, firstIndex, firstOffset) ->
-            if (scrolling && (firstIndex > 0 || firstOffset > 0)) {
-                loadOlderArmed = true
-            }
-        }
-    }
-
-    LaunchedEffect(listState, messages.itemCount, loadingOlder, didInitialScroll, loadOlderArmed) {
-        if (!didInitialScroll || messages.itemCount == 0) return@LaunchedEffect
-        snapshotFlow {
-            listState.isScrollInProgress && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 && listState.layoutInfo.totalItemsCount > listState.layoutInfo.visibleItemsInfo.size
-        }.distinctUntilChanged().filter { it }.collect {
-            if (loadOlderArmed && !loadingOlder) {
-                val anchor = listState.visibleMessageAnchor()
-                anchoredFirstMessageKey = anchor?.first ?: snapshotMessages.firstOrNull()?.key
-                anchoredFirstVisibleOffset = anchor?.second ?: 0
-                loadOlderArmed = false
-                controller.loadOlderMessages()
-            }
-        }
-    }
-
     if (snapshotMessages.isEmpty()) {
         AioEmptyMessages(modifier)
         return
     }
 
-    LazyColumn(
+    val pullRefreshState = rememberPullToRefreshState()
+    PullToRefreshBox(
         modifier = modifier,
-        state = listState,
-        contentPadding = PaddingValues(
-            horizontal = windowInfo.listHorizontalPadding,
-            vertical = windowInfo.listVerticalPadding
-        ),
-        verticalArrangement = Arrangement.spacedBy(windowInfo.listItemSpacing)
+        isRefreshing = loadingOlder,
+        onRefresh = controller::loadOlderMessages,
+        state = pullRefreshState,
+        enabled = didInitialScroll,
+        indicator = {
+            PullToRefreshDefaults.LoadingIndicator(
+                state = pullRefreshState,
+                isRefreshing = loadingOlder,
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
+        }
     ) {
-        item(key = "aio-load-older") {
-            LoadOlderIndicator(loadingOlder)
-        }
-        items(
-            count = messages.itemCount, key = messages.itemKey { it.key }) { index ->
-            messages[index]?.let { message ->
-                val previousMessage = if (index > 0) messages[index - 1] else null
-                AioMessageRow(
-                    message = message,
-                    previousMessage = previousMessage,
-                    today = today,
-                    replyPreview = remember(message.replyPreview, snapshotMessages) {
-                        message.replyPreview?.resolveFrom(snapshotMessages)
-                    },
-                    renderRevision = renderRevision,
-                    controller = controller,
-                    onClickMessage = { clicked ->
-                        listState.visibleMessageAnchor()?.let { (key, offset) ->
-                            controller.updateScrollSnapshot(key, offset)
-                        }
-                        controller.clickMessage(clicked) { onPreviewMessage(clicked) }
-                    },
-                    onLongPressMessage = onLongPressMessage,
-                    windowInfo = windowInfo
-                )
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            state = listState,
+            contentPadding = PaddingValues(
+                horizontal = windowInfo.listHorizontalPadding,
+                vertical = windowInfo.listVerticalPadding
+            ),
+            verticalArrangement = Arrangement.spacedBy(windowInfo.listItemSpacing)
+        ) {
+            items(count = messages.itemCount, key = messages.itemKey { it.key }) { index ->
+                messages[index]?.let { message ->
+                    val previousMessage = if (index > 0) messages[index - 1] else null
+                    AioMessageRow(
+                        message = message,
+                        previousMessage = previousMessage,
+                        today = today,
+                        replyPreview = remember(message.replyPreview, snapshotMessages) {
+                            message.replyPreview?.resolveFrom(snapshotMessages)
+                        },
+                        renderRevision = renderRevision,
+                        controller = controller,
+                        onClickMessage = { clicked ->
+                            listState.visibleMessageAnchor()?.let { (key, offset) ->
+                                controller.updateScrollSnapshot(key, offset)
+                            }
+                            controller.clickMessage(clicked) { onPreviewMessage(clicked) }
+                        },
+                        onLongPressMessage = onLongPressMessage,
+                        windowInfo = windowInfo
+                    )
+                }
             }
-        }
-        item(key = "aio-bottom-spacer") {
-            Spacer(modifier = Modifier.height(6.dp))
+            item(key = "aio-bottom-spacer") {
+                Spacer(modifier = Modifier.height(6.dp))
+            }
         }
     }
 }
@@ -627,34 +600,9 @@ private fun LazyListState.visibleMessageAnchor(): Pair<String, Int>? {
     val index = firstVisibleItemIndex
     val anchor = layoutInfo.visibleItemsInfo.firstOrNull { item ->
         item.index >= index && item.key is String &&
-            item.key != "aio-load-older" && item.key != "aio-bottom-spacer"
+            item.key != "aio-bottom-spacer"
     } ?: return null
     return (anchor.key as String) to if (anchor.index == index) firstVisibleItemScrollOffset else -anchor.offset
-}
-
-@Composable
-private fun LoadOlderIndicator(loading: Boolean) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(if (loading) 34.dp else 6.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        if (loading) {
-            Row(
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AppLoadingIndicator(Modifier.size(18.dp))
-                Text(
-                    text = "加载更早消息",
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(start = 8.dp)
-                )
-            }
-        }
-    }
 }
 
 @Composable
@@ -744,10 +692,6 @@ private fun shouldShowTimeDivider(message: AioMessage, previousMessage: AioMessa
     val currentSeconds = normalizeMessageEpochSeconds(currentTime)
     val previousSeconds = normalizeMessageEpochSeconds(previousTime)
     return currentSeconds - previousSeconds >= 5 * 60
-}
-
-private fun normalizeMessageEpochSeconds(value: Long): Long {
-    return if (value > 100_000_000_000L) value / 1000L else value
 }
 
 @Composable
