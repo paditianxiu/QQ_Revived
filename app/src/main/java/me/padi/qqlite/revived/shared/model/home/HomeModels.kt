@@ -142,8 +142,14 @@ data class QZoneFeedRow(
     val rawFeed: Any,
     val fragmentRef: WeakReference<Any>,
     val index: Int,
-    val video: QZoneVideoSpec? = null
+    val video: QZoneVideoSpec? = null,
+    val likeCount: Int = 0,
+    val isLiked: Boolean = false,
+    val commentCount: Int = 0,
+    val comments: List<QZoneComment> = emptyList()
 )
+
+data class QZoneComment(val author: String, val text: String, val replyTo: String? = null)
 
 data class QZoneVideoSpec(val cover: PictureSpec?, val durationSeconds: Int? = null)
 

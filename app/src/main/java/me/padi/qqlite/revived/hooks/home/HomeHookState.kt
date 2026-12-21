@@ -13,6 +13,7 @@ import me.padi.qqlite.revived.shared.model.home.AvatarSpec
 import me.padi.qqlite.revived.shared.model.home.ContactRow
 import me.padi.qqlite.revived.shared.model.home.PictureSpec
 import me.padi.qqlite.revived.shared.model.home.PictureUrlSpec
+import me.padi.qqlite.revived.shared.model.home.QZoneComment
 import me.padi.qqlite.revived.shared.model.home.QZoneFeedRow
 import me.padi.qqlite.revived.shared.model.home.RecentRow
 import me.padi.qqlite.revived.shared.model.home.SelfActionRow
@@ -114,6 +115,9 @@ internal data class HomeHookState(
         val pictureInfo = feed.invokeNoArg("getPictureInfo")
             ?: feed.invokeNoArg("getOriginalInfo")?.invokeNoArg("getPictureInfo")
         val commInfo = feed.invokeNoArg("getFeedCommInfo")
+        val likeInfo = feed.invokeNoArg("getLikeInfoV2")
+        val commentInfo = feed.invokeNoArg("getCellCommentInfo")
+        val comments = commentInfo?.extractQZoneComments().orEmpty()
         val content =
             feed.invokeNoArg("getCellSummaryV2")?.findFieldValue("summary")?.toString()
                 .orEmpty()
@@ -139,8 +143,49 @@ internal data class HomeHookState(
             rawFeed = feed,
             fragmentRef = WeakReference(fragment),
             index = index,
-            video = feed.extractQZoneVideo()
+            video = feed.extractQZoneVideo(),
+            likeCount = (likeInfo?.findFieldValue("likeNum") as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
+            isLiked = likeInfo?.findFieldValue("isLiked") == true,
+            commentCount = maxOf((commentInfo?.findFieldValue("b") as? Number)?.toInt() ?: 0, comments.size),
+            comments = comments
         )
+    }
+
+    private fun Any.extractQZoneComments(): List<QZoneComment> = buildList {
+        // CellCommentInfo.c holds the comments. Field b holds the server's total count.
+        val comments = this@extractQZoneComments.findFieldValue("c") as? List<*> ?: return@buildList
+        for (comment in comments.filterNotNull()) {
+            if (comment.findFieldValue("isDeleted") == true) continue
+            val author = comment.findFieldValue("user")?.qZoneCommentName()
+            val text = comment.qZoneCommentText("comment")
+            if (text.isNotEmpty()) add(QZoneComment(author.orEmpty(), text))
+            val replies = comment.findFieldValue("replies") as? List<*> ?: continue
+            for (reply in replies.filterNotNull()) {
+                if (reply.findFieldValue("isDeleted") == true) continue
+                val replyText = reply.qZoneCommentText("content")
+                if (replyText.isEmpty()) continue
+                add(QZoneComment(
+                    author = reply.findFieldValue("user")?.qZoneCommentName().orEmpty(),
+                    text = replyText,
+                    replyTo = reply.findFieldValue("targetUser")?.qZoneCommentName() ?: author
+                ))
+            }
+        }
+    }
+
+    private fun Any.qZoneCommentName(): String? =
+        (findFieldValue("nickName") as? String)?.trim()?.takeIf(String::isNotEmpty)
+            ?: (findFieldValue("uin") as? Number)?.toLong()?.takeIf { it > 0 }?.toString()
+
+    private fun Any.qZoneCommentText(field: String): String {
+        val text = (findFieldValue(field) as? String).orEmpty().trim()
+            .replace("[em]e10006[/em]", "[图片]")
+        if (text.isNotEmpty()) return text
+        return when {
+            (findFieldValue("commentPictureItems") as? List<*>)?.isNotEmpty() == true -> "[图片]"
+            findFieldValue("audioInfo") != null -> "[语音]"
+            else -> ""
+        }
     }
 
     private fun Any.extractQZoneUser(): Any? {

@@ -27,13 +27,17 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DynamicFeed
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -46,7 +50,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -69,6 +76,7 @@ import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import top.yukonga.miuix.kmp.utils.overScrollVertical
@@ -187,7 +195,65 @@ private fun QZoneFeedCard(
             row.video?.let { video ->
                 QZoneVideoPreview(controller, row, video)
             }
+            QZoneFeedEngagement(row)
         }
+    }
+}
+
+@Composable
+private fun QZoneFeedEngagement(row: QZoneFeedRow) {
+    var expanded by rememberSaveable(row.key) { mutableStateOf(false) }
+    val previewCount = 4
+    val hiddenComments = (row.comments.size - previewCount).coerceAtLeast(0)
+    val visibleComments = if (expanded) row.comments else row.comments.take(previewCount)
+    val secondaryColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
+    val likeColor = if (row.isLiked) MiuixTheme.colorScheme.primary else secondaryColor
+
+    Column(
+        modifier = Modifier.padding(top = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            QZoneEngagementCount(Icons.Outlined.ChatBubbleOutline, row.commentCount, "评论", secondaryColor)
+            QZoneEngagementCount(
+                if (row.isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
+                row.likeCount,
+                "点赞",
+                likeColor
+            )
+        }
+        for (comment in visibleComments) {
+            Text(
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                        append(comment.author.ifBlank { "用户" })
+                        if (comment.replyTo != null) append(" 回复 ${comment.replyTo}")
+                        append("：")
+                    }
+                    append(comment.text)
+                },
+                fontSize = 13.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantActions
+            )
+        }
+        if (hiddenComments > 0) {
+            TextButton(
+                text = if (expanded) "收起评论" else "展开其余 $hiddenComments 条评论",
+                onClick = { expanded = !expanded }
+            )
+        }
+    }
+}
+
+@Composable
+private fun QZoneEngagementCount(icon: ImageVector, count: Int, label: String, color: Color) {
+    Row(
+        modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = "$label $count" },
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(16.dp))
+        Text(count.toString(), color = color, fontSize = 13.sp)
     }
 }
 
