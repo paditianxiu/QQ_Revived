@@ -117,7 +117,8 @@ data class AioMessage(
     val avatar: AvatarSpec? = null,
     val msgRecordRef: WeakReference<Any>? = null,
     val itemViewRef: WeakReference<View>? = null,
-    val replyPreview: AioReplyPreview? = null
+    val replyPreview: AioReplyPreview? = null,
+    val copyText: String? = null
 ) {
     val sortTime: Long
         get() = when {

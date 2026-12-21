@@ -8,10 +8,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.Build
 import android.widget.TextView
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.platform.ClipboardManager
-import androidx.compose.ui.text.AnnotatedString
 import androidx.core.view.isVisible
 import androidx.paging.PagingData
 import kotlinx.coroutines.CoroutineScope
@@ -87,7 +88,7 @@ internal class AioBinding(
     private var peerNumberLookupStarted = false
     private val pendingMemberInfoUids = LinkedHashSet<String>()
     private var activeLongPressActions: List<() -> Unit> = emptyList()
-    private var pendingLongPressAnchor: IntOffset? = null
+    private var pendingLongPress: MessageLongPress? = null
     private val _pagingMessages = MutableStateFlow(PagingData.from(initialState.messages))
     private val _uiState = MutableStateFlow(
         initialState.copy(
@@ -179,6 +180,7 @@ internal class AioBinding(
     fun clearTransientStateForExit() {
         _avatarProfile.value = null
         cancelPendingHostAction()
+        dismissLongPressMenu()
         hostListSyncSequence++
         loadOlderRequestId++
         if (currentState.loadingOlder) updateState { it.copy(loadingOlder = false) }
@@ -662,11 +664,11 @@ internal class AioBinding(
         return true
     }
 
-    override fun copyMessageText(message: AioMessage, clipboardManager: ClipboardManager): Boolean {
-        val value = message.text.trim()
-        if (value.isBlank()) return false
-        clipboardManager.setText(AnnotatedString(value))
-        return true
+    private fun copyMessageText(text: String) {
+        val clipboard = rootRef.get()?.context?.getSystemService(ClipboardManager::class.java) ?: return
+        runCatching { clipboard.setPrimaryClip(ClipData.newPlainText("聊天消息", text)) }
+            .onSuccess { if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) hookState.showHostToast("已复制") }
+            .onFailure { hookState.showHostToast("复制失败") }
     }
 
     override fun clickMessage(message: AioMessage, onPreviewFallback: () -> Unit) {
@@ -714,10 +716,20 @@ internal class AioBinding(
     }
 
     override fun longClickMessage(message: AioMessage, anchor: IntOffset) {
+        dismissLongPressMenu()
+        val press = MessageLongPress(anchor, message.copyText ?: message.text.takeIf {
+            message.renderKind == AioMessageKind.Text && it.isNotBlank()
+        })
+        pendingLongPress = press
         withHostMessageView(message) { itemView ->
-            if (itemView != null) {
-                pendingLongPressAnchor = anchor
-                if (!itemView.performBestLongClick().clicked) pendingLongPressAnchor = null
+            if (pendingLongPress !== press) return@withHostMessageView
+            val handled = itemView.performBestLongClick().clicked
+            if (!handled && pendingLongPress === press) {
+                showMessageLongPressMenu(anchor, emptyList(), emptyList())
+            } else if (pendingLongPress === press) {
+                AioRuntimeStore.mainHandler.postDelayed({
+                    if (pendingLongPress === press) publishMessageLongPressMenu(press, anchor, emptyList(), emptyList())
+                }, HOST_MENU_WAIT_MS)
             }
         }
     }
@@ -764,16 +776,34 @@ internal class AioBinding(
         }
     }
 
-    fun showLongPressMenu(
+    fun showMessageLongPressMenu(
         anchor: IntOffset,
         items: List<AioLongPressMenuItem>,
         actions: List<() -> Unit>
     ) {
-        activeLongPressActions = actions
-        showLongPressMenu(anchor, items)
+        val press = pendingLongPress
+        pendingLongPress = null
+        publishMessageLongPressMenu(press, anchor, items, actions)
+    }
+
+    private fun publishMessageLongPressMenu(
+        press: MessageLongPress?,
+        anchor: IntOffset,
+        items: List<AioLongPressMenuItem>,
+        actions: List<() -> Unit>
+    ) {
+        val copyText = press?.copyText
+        if (copyText != null && items.none { it.label == "复制" }) {
+            activeLongPressActions = listOf<() -> Unit>({ copyMessageText(copyText) }) + actions
+            showLongPressMenu(press.anchor, listOf(AioLongPressMenuItem("复制")) + items)
+        } else {
+            activeLongPressActions = actions
+            showLongPressMenu(press?.anchor ?: anchor, items)
+        }
     }
 
     override fun dismissLongPressMenu() {
+        pendingLongPress = null
         activeLongPressActions = emptyList()
         updateState { state -> state.copy(longPressMenu = null) }
     }
@@ -784,11 +814,7 @@ internal class AioBinding(
         action?.invoke()
     }
 
-    fun consumePendingLongPressAnchor(): IntOffset? {
-        val anchor = pendingLongPressAnchor
-        pendingLongPressAnchor = null
-        return anchor
-    }
+    private data class MessageLongPress(val anchor: IntOffset, val copyText: String?)
 
     override fun createAvatarView(context: Context, spec: AvatarSpec?): View {
         return hookState.createAvatarView(context, spec)
@@ -1216,6 +1242,7 @@ internal class AioBinding(
         const val HOST_MEDIA_CLICK_DELAY_MS = 180L
         val HOST_LIST_SYNC_DELAYS_MS = longArrayOf(48L, 144L, 288L)
         const val HOST_LIST_BIND_DELAY_MS = 72L
+        const val HOST_MENU_WAIT_MS = 400L
         const val HOST_ACTION_BIND_ATTEMPTS = 4
         const val SINGLE_CHAT_TYPE = 1
         const val GROUP_CHAT_TYPE = 2
@@ -1673,6 +1700,7 @@ private fun AioMessage.sameUi(other: AioMessage): Boolean {
         text == other.text &&
         senderName == other.senderName &&
         badges == other.badges &&
+        copyText == other.copyText &&
         showTimeDivider == other.showTimeDivider &&
         forwardPreview == other.forwardPreview &&
         arkPreview == other.arkPreview &&

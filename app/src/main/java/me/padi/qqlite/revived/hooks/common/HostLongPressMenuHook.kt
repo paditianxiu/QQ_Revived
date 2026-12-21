@@ -119,10 +119,9 @@ internal object HostLongPressMenuHook : BaseHook() {
                     return@intercept true
                 }
                 val aioBinding = resolveAioBinding(fragment, view)
-                val anchor = aioBinding?.consumePendingLongPressAnchor()
-                    ?: HostLongPressMenuRuntime.resolveAnchor(activity, view)
+                val anchor = HostLongPressMenuRuntime.resolveAnchor(activity, view)
                 if (aioBinding != null && AioRuntimeStore.hasActiveAioSurface()) {
-                    aioBinding.showLongPressMenu(
+                    aioBinding.showMessageLongPressMenu(
                         anchor = anchor,
                         items = items.map { AioLongPressMenuItem(label = it.label) },
                         actions = items.map { it.invoke }
@@ -171,10 +170,9 @@ internal object HostLongPressMenuHook : BaseHook() {
                     if (items.isNotEmpty()) {
                         prepareHostFragmentForIntercept(fragment, root)
                         val aioBinding = resolveAioBinding(fragment, root)
-                        val anchor = aioBinding?.consumePendingLongPressAnchor()
-                            ?: HostLongPressMenuRuntime.resolveAnchor(activity, root)
+                        val anchor = HostLongPressMenuRuntime.resolveAnchor(activity, root)
                         if (aioBinding != null && AioRuntimeStore.hasActiveAioSurface()) {
-                            aioBinding.showLongPressMenu(
+                            aioBinding.showMessageLongPressMenu(
                                 anchor = anchor,
                                 items = items.map { AioLongPressMenuItem(label = it.label) },
                                 actions = items.map { it.invoke }

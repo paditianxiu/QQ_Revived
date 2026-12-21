@@ -304,6 +304,7 @@ internal data class AioHookState(
                 arkPreview = parsed.arkPreview,
                 walletPreview = parsed.walletPreview,
                 replyPreview = parsed.replyPreview,
+                copyText = parsed.copyText,
                 media = parsed.media,
                 avatar = senderAvatar(senderUid, senderUin, hostFragment),
                 msgRecordRef = WeakReference(msgRecord),
@@ -1380,6 +1381,7 @@ internal data class AioHookState(
     private fun parseElements(msgRecord: Any, groupCode: Long?): ParsedMessage {
         val elements = elementsGetter.invoke(msgRecord) as? Iterable<*> ?: return ParsedMessage()
         val textParts = mutableListOf<String>()
+        val copyText = StringBuilder()
         var media: AioMediaSpec? = null
         var renderKind = AioMessageKind.Unsupported
         var rawKind = AioMessageKind.Unsupported
@@ -1394,8 +1396,9 @@ internal data class AioHookState(
                 rawKind = AioMessageKind.fromElementType(elementTypeGetter.invokeInt(element))
             }
             textElementGetter.invokeAny(element)?.let { textElement ->
-                textContentGetter.invokeString(textElement)?.takeIf { it.isNotBlank() }
-                    ?.let(textParts::add)
+                val content = textContentGetter.invokeString(textElement).orEmpty()
+                copyText.append(content)
+                if (content.isNotBlank()) textParts.add(content)
             }
             if (replyPreview == null) {
                 replyPreview = replyElementGetter?.invokeAny(element)?.let { parseReplyPreview(it, groupCode) }
@@ -1479,6 +1482,7 @@ internal data class AioHookState(
             renderKind = renderKind,
             rawKind = rawKind,
             text = mergedText,
+            copyText = copyText.toString().takeIf(String::isNotBlank),
             media = media,
             forwardPreview = forwardPreview,
             arkPreview = arkPreview,
@@ -2574,6 +2578,7 @@ internal data class AioHookState(
     }
 
     private data class ParsedMessage(
+        val copyText: String? = null,
         val renderKind: AioMessageKind = AioMessageKind.Unsupported,
         val rawKind: AioMessageKind = AioMessageKind.Unsupported,
         val text: String = "",

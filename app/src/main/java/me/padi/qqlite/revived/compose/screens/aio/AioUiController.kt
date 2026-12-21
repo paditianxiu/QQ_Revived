@@ -1,7 +1,6 @@
 package me.padi.qqlite.revived.compose.screens.aio
 
 import android.content.Context
-import androidx.compose.ui.platform.ClipboardManager
 import android.graphics.drawable.Drawable
 import android.view.View
 import androidx.paging.PagingData
@@ -58,7 +57,6 @@ internal interface AioUiController {
     fun syncHostVisibleMessages(messageKeys: List<String>)
     fun updateScrollSnapshot(firstVisibleMessageKey: String, firstVisibleMessageOffset: Int)
     fun consumeScrollToBottomRequest(request: Long): Boolean
-    fun copyMessageText(message: AioMessage, clipboardManager: ClipboardManager): Boolean
     fun clickMessage(message: AioMessage, onPreviewFallback: () -> Unit)
     fun doubleTapAvatar(message: AioMessage)
     fun longClickMessage(message: AioMessage, anchor: IntOffset)
