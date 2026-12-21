@@ -171,6 +171,7 @@ import androidx.compose.ui.platform.LocalContext
 @Composable
 internal fun AioChatScreen(controller: AioUiController) {
     val uiState by controller.uiState.collectAsState()
+    val detailsPage by controller.chatDetailsPage.collectAsState()
     val pagingMessages = controller.pagingMessages.collectAsLazyPagingItems()
     val density = LocalDensity.current
     val fallbackContainerSize = LocalWindowInfo.current.containerSize
@@ -197,92 +198,98 @@ internal fun AioChatScreen(controller: AioUiController) {
             drawContent()
         }
         ApplyTransparentSystemBars(MiuixTheme.colorScheme.surface)
-        Scaffold(topBar = {
-            AioTopBar(
-                peer = uiState.peer,
-                resolvedPeerNumber = uiState.peerNumber,
-                avatar = uiState.peerAvatar,
+        if (detailsPage == null) {
+            Scaffold(topBar = {
+                AioTopBar(
+                    peer = uiState.peer,
+                    resolvedPeerNumber = uiState.peerNumber,
+                    avatar = uiState.peerAvatar,
+                    controller = controller,
+                    windowInfo = windowInfo,
+                    backdrop = topBarBackdrop,
+                    onDetailsClick = controller::openPeerPanel
+                )
+            }, bottomBar = {
+                AioInputBar(
+                    draft = uiState.draft,
+                    onDraftChanged = controller::updateDraft,
+                    onEmojiClick = { showEmojiSheet = true },
+                    onPbClick = { showPbDialog = true },
+                    onAlbumClick = controller::pickImageFromAlbum,
+                    onCameraClick = controller::captureImage,
+                    onSendClick = controller::sendDraft,
+                    windowInfo = windowInfo
+                )
+            }) { padding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(chatBackgroundColor)
+                        .layerBackdrop(topBarBackdrop)
+                        .padding(padding)
+                ) {
+                    if (uiState.loading && pagingMessages.itemCount == 0) {
+                        AioLoading()
+                    } else {
+                        AioMessageList(
+                            messages = pagingMessages,
+                            loadingOlder = uiState.loadingOlder,
+                            renderRevision = uiState.renderRevision,
+                            scrollToBottomRequest = uiState.scrollToBottomRequest,
+                            initialFirstVisibleMessageKey = uiState.firstVisibleMessageKey,
+                            initialFirstVisibleMessageOffset = uiState.firstVisibleMessageOffset,
+                            controller = controller,
+                            onPreviewMessage = { previewMessage = it },
+                            onLongPressMessage = controller::longClickMessage,
+                            windowInfo = windowInfo,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+            }
+            LaunchedEffect(showEmojiSheet) {
+                if (showEmojiSheet) {
+                    controller.requestEmotionCategories()
+                }
+            }
+            AioEmojiSheet(
+                show = showEmojiSheet,
+                categories = uiState.emotionCategories,
                 controller = controller,
+                onDismissRequest = { showEmojiSheet = false },
                 windowInfo = windowInfo,
-                backdrop = topBarBackdrop,
-            )
-        }, bottomBar = {
-            AioInputBar(
-                draft = uiState.draft,
-                onDraftChanged = controller::updateDraft,
-                onEmojiClick = { showEmojiSheet = true },
-                onPbClick = { showPbDialog = true },
-                onAlbumClick = controller::pickImageFromAlbum,
-                onCameraClick = controller::captureImage,
-                onSendClick = controller::sendDraft,
-                windowInfo = windowInfo
-            )
-        }) { padding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(chatBackgroundColor)
-                    .layerBackdrop(topBarBackdrop)
-                    .padding(padding)
-            ) {
-                if (uiState.loading && pagingMessages.itemCount == 0) {
-                    AioLoading()
-                } else {
-                    AioMessageList(
-                        messages = pagingMessages,
-                        loadingOlder = uiState.loadingOlder,
-                        renderRevision = uiState.renderRevision,
-                        scrollToBottomRequest = uiState.scrollToBottomRequest,
-                        initialFirstVisibleMessageKey = uiState.firstVisibleMessageKey,
-                        initialFirstVisibleMessageOffset = uiState.firstVisibleMessageOffset,
-                        controller = controller,
-                        onPreviewMessage = { previewMessage = it },
-                        onLongPressMessage = controller::longClickMessage,
-                        windowInfo = windowInfo,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
+                onEmotionClick = { item ->
+                    if (controller.clickEmotion(item)) showEmojiSheet = false
+                })
+            PbSendDialog(
+                show = showPbDialog,
+                text = pbJsonText,
+                onTextChange = { pbJsonText = it },
+                onDismissRequest = { showPbDialog = false },
+                onSendClick = {
+                    val sent = controller.sendCustomPbMessage(pbJsonText)
+                    pbJsonText = ""
+                    if (sent) {
+                        showPbDialog = false
+                    }
+                })
+            val preview = previewMessage?.let { opened ->
+                uiState.messages.firstOrNull { it.key == opened.key } ?: opened
             }
+            AioMediaPreviewSheet(
+                message = preview,
+                loadingOriginal = preview?.key in uiState.loadingOriginalImageKeys,
+                onDismissRequest = { previewMessage = null }
+            )
+            AioLongPressMenuPopup(
+                state = uiState.longPressMenu,
+                onDismissRequest = controller::dismissLongPressMenu,
+                onSelectIndex = controller::selectLongPressMenu
+            )
         }
-        LaunchedEffect(showEmojiSheet) {
-            if (showEmojiSheet) {
-                controller.requestEmotionCategories()
-            }
+        detailsPage?.let { page ->
+            AioChatDetailsScreen(page, uiState.peer, uiState.peerNumber, uiState.peerAvatar, controller)
         }
-        AioEmojiSheet(
-            show = showEmojiSheet,
-            categories = uiState.emotionCategories,
-            controller = controller,
-            onDismissRequest = { showEmojiSheet = false },
-            windowInfo = windowInfo,
-            onEmotionClick = { item ->
-                if (controller.clickEmotion(item)) showEmojiSheet = false
-            })
-        PbSendDialog(
-            show = showPbDialog,
-            text = pbJsonText,
-            onTextChange = { pbJsonText = it },
-            onDismissRequest = { showPbDialog = false },
-            onSendClick = {
-                val sent = controller.sendCustomPbMessage(pbJsonText)
-                pbJsonText = ""
-                if (sent) {
-                    showPbDialog = false
-                }
-            })
-        val preview = previewMessage?.let { opened ->
-            uiState.messages.firstOrNull { it.key == opened.key } ?: opened
-        }
-        AioMediaPreviewSheet(
-            message = preview,
-            loadingOriginal = preview?.key in uiState.loadingOriginalImageKeys,
-            onDismissRequest = { previewMessage = null }
-        )
-        AioLongPressMenuPopup(
-            state = uiState.longPressMenu,
-            onDismissRequest = controller::dismissLongPressMenu,
-            onSelectIndex = controller::selectLongPressMenu
-        )
     }
 }
 
@@ -294,6 +301,7 @@ private fun AioTopBar(
     controller: AioUiController,
     windowInfo: AioWindowInfo,
     backdrop: Backdrop,
+    onDetailsClick: () -> Unit,
 ) {
     val isPrivateChat = peer.chatType == 1
     val peerNumber = peer.chatUin.takeIf { it > 0L } ?: resolvedPeerNumber
@@ -431,7 +439,7 @@ private fun AioTopBar(
                         }
                     }
                     IconButton(
-                        onClick = controller::openPeerPanel,
+                        onClick = onDetailsClick,
                         minWidth = 40.dp,
                         minHeight = 40.dp,
                         cornerRadius = 20.dp,
@@ -2157,7 +2165,7 @@ private fun AioEmotionSheetState(
 }
 
 @Composable
-private fun AioAvatar(
+internal fun AioAvatar(
     controller: AioUiController,
     message: AioMessage? = null,
     spec: AvatarSpec?,

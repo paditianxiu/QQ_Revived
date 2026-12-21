@@ -25,6 +25,11 @@ import kotlinx.coroutines.launch
 import me.padi.qqlite.revived.ModuleMainKt
 import me.padi.qqlite.revived.compose.screens.aio.AioUiController
 import me.padi.qqlite.revived.hooks.qav.QavRuntimeStore
+import me.padi.qqlite.revived.shared.model.aio.AioGroupAnnouncement
+import me.padi.qqlite.revived.shared.model.aio.AioChatDetailsPage
+import me.padi.qqlite.revived.shared.model.aio.AioChatInfo
+import me.padi.qqlite.revived.shared.model.aio.AioGroupMember
+import me.padi.qqlite.revived.shared.model.aio.AioChatSetting
 import me.padi.qqlite.revived.shared.model.aio.AioEmotionCategory
 import me.padi.qqlite.revived.shared.model.aio.AioEmotionKind
 import me.padi.qqlite.revived.shared.model.aio.AioEmotionItem
@@ -49,6 +54,9 @@ internal class AioBinding(
     peer: AioPeer,
     initialState: AioUiState
 ) : AioUiController {
+    private val chatDetails by lazy { AioChatDetails(hookState) }
+    private val _chatDetailsPage = MutableStateFlow<AioChatDetailsPage?>(null)
+    override val chatDetailsPage: StateFlow<AioChatDetailsPage?> = _chatDetailsPage
     private val rootRef = WeakReference(root)
     private var viewPagerRef = WeakReference(viewPager)
     private var hostFragmentRef = WeakReference(hostFragment)
@@ -278,6 +286,10 @@ internal class AioBinding(
     }
 
     override fun navigateBack() {
+        _chatDetailsPage.value?.let { page ->
+            _chatDetailsPage.value = if (page == AioChatDetailsPage.Info) null else AioChatDetailsPage.Info
+            return
+        }
         runCatching {
             if (viewPagerRef.get().moveToPreviousAIOFrame()) {
                 return
@@ -297,7 +309,27 @@ internal class AioBinding(
     }
 
     override fun openPeerPanel() {
-        viewPagerRef.get()?.setViewPagerCurrentItem(MENU_PAGE_INDEX, true)
+        if (currentState.peer.chatType in SINGLE_CHAT_TYPE..GROUP_CHAT_TYPE) {
+            _chatDetailsPage.value = AioChatDetailsPage.Info
+        }
+    }
+
+    override fun showChatDetailsPage(page: AioChatDetailsPage) {
+        if (_chatDetailsPage.value != null && currentState.peer.chatType == GROUP_CHAT_TYPE) {
+            _chatDetailsPage.value = page
+        }
+    }
+
+    override suspend fun loadChatInfo(): AioChatInfo = chatDetails.loadInfo(currentState.peer)
+
+    override suspend fun loadGroupMembers(): List<AioGroupMember> =
+        chatDetails.loadGroupMembers(currentState.peer.chatUin, hostFragment())
+
+    override suspend fun loadGroupAnnouncements(): List<AioGroupAnnouncement> =
+        chatDetails.loadAnnouncements(currentState.peer.chatUin)
+
+    override suspend fun updateChatSetting(setting: AioChatSetting, enabled: Boolean) {
+        chatDetails.updateChatSetting(currentState.peer, setting, enabled)
     }
 
     override fun updateDraft(value: String) {

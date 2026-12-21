@@ -1161,7 +1161,7 @@ internal data class AioHookState(
             }
         }
 
-    private fun findHostRuntime(waitRuntime: Boolean): Any? {
+    fun findHostRuntime(waitRuntime: Boolean): Any? {
         val mobileQQClass = classLoader.findOptionalClass(MOBILE_QQ_CLASS) ?: return null
         val mobileQQ = mobileQQClass.getDeclaredField("sMobileQQ")
             .apply { isAccessible = true }

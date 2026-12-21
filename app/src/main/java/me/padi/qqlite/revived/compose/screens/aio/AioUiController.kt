@@ -7,6 +7,11 @@ import android.view.View
 import androidx.paging.PagingData
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import me.padi.qqlite.revived.shared.model.aio.AioGroupAnnouncement
+import me.padi.qqlite.revived.shared.model.aio.AioChatDetailsPage
+import me.padi.qqlite.revived.shared.model.aio.AioChatInfo
+import me.padi.qqlite.revived.shared.model.aio.AioGroupMember
+import me.padi.qqlite.revived.shared.model.aio.AioChatSetting
 import me.padi.qqlite.revived.shared.model.aio.AioEmotionItem
 import me.padi.qqlite.revived.shared.model.aio.AioLongPressMenuItem
 import me.padi.qqlite.revived.shared.model.aio.AioMessage
@@ -17,9 +22,15 @@ import androidx.compose.ui.unit.IntOffset
 internal interface AioUiController {
     val uiState: StateFlow<AioUiState>
     val pagingMessages: Flow<PagingData<AioMessage>>
+    val chatDetailsPage: StateFlow<AioChatDetailsPage?>
 
     fun navigateBack()
     fun openPeerPanel()
+    fun showChatDetailsPage(page: AioChatDetailsPage)
+    suspend fun loadChatInfo(): AioChatInfo
+    suspend fun loadGroupMembers(): List<AioGroupMember>
+    suspend fun loadGroupAnnouncements(): List<AioGroupAnnouncement>
+    suspend fun updateChatSetting(setting: AioChatSetting, enabled: Boolean)
     fun updateDraft(value: String)
     fun sendDraft()
     fun sendImage(path: String): Boolean
