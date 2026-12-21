@@ -14,6 +14,8 @@ import me.padi.qqlite.revived.hooks.common.findTargetClass
 import me.padi.qqlite.revived.shared.model.aio.AioPeer
 import me.padi.qqlite.revived.shared.model.aio.AioUiState
 import me.padi.qqlite.revived.utils.addHostComposeView
+import me.padi.qqlite.revived.utils.removeHostComposeView
+import me.padi.qqlite.revived.utils.setHostComposeViewActive
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -93,6 +95,24 @@ internal object AioComposeHook : BaseHook() {
         if (fragmentHookInstalled) return
 
         runCatching {
+            val watchFragment = state.classLoader.findTargetClass("com.tencent.qqnt.watch.ui.kit.WatchFragment")
+            module.intercept(watchFragment.getDeclaredMethod("onPause")) {
+                AioRuntimeStore.findRootForFragment(thisObject)
+                    ?.setHostComposeViewActive(AIO_COMPOSE_BINDING_KEY, false)
+                proceed()
+            }
+            module.intercept(watchFragment.getDeclaredMethod("onResume")) {
+                val result = proceed()
+                val fragment = thisObject
+                val root = AioRuntimeStore.findRootForFragment(fragment)
+                val binding = AioRuntimeStore.findBindingForFragment(fragment)
+                if (root != null && binding != null) {
+                    AioRuntimeStore.registerBinding(root, fragment, binding)
+                    AioRuntimeStore.markAioSurfaceActive()
+                    root.setHostComposeViewActive(AIO_COMPOSE_BINDING_KEY, true)
+                }
+                result
+            }
             module.intercept(
                 state.watchAIOFragmentClass.getDeclaredMethod(
                     "a0",
@@ -122,10 +142,12 @@ internal object AioComposeHook : BaseHook() {
             module.intercept(
                 state.watchAIOFragmentClass.getDeclaredMethod("onDestroy")
             ) {
+                AioRuntimeStore.findRootForFragment(thisObject)
+                    ?.removeHostComposeView(AIO_COMPOSE_TAG, AIO_COMPOSE_BINDING_KEY)
                 AioRuntimeStore.findBindingForFragment(thisObject)?.clearTransientStateForExit()
                 AioRuntimeStore.unregisterBinding(thisObject)
                 val result = proceed()
-                AioRuntimeStore.releaseAioSurfaceForHome()
+                if (!AioRuntimeStore.hasActiveAioSurface()) AioRuntimeStore.restoreHomeComposeAfterAio()
                 result
             }
             fragmentHookInstalled = true
@@ -469,7 +491,6 @@ internal object AioComposeHook : BaseHook() {
     ) {
         clipChildren = false
         clipToPadding = false
-        AioRuntimeStore.markAioSurfaceActive()
         viewPager?.keepInvisibleDataHost()
         hideAioHostChrome(viewPager)
         keepAioHostTransparent()
@@ -508,8 +529,7 @@ internal object AioComposeHook : BaseHook() {
 
         val mountRoot = this
 
-        if (existingBinding != null && mountRoot.findViewWithTag<View>(AIO_COMPOSE_TAG) != null) {
-            mountRoot.keepComposeAioOverlayOnTop()
+        if (existingBinding != null && mountRoot.getTag(AIO_COMPOSE_BINDING_KEY) != null) {
             return
         }
 
@@ -519,6 +539,7 @@ internal object AioComposeHook : BaseHook() {
             layoutParamsFactory = { createFullComposeLayoutParams() },
             lifecycleAnchor = this,
             useWindowLayer = true,
+            initiallyActive = false,
             wrapInContainer = false,
             configure = {
                 isClickable = false
@@ -531,8 +552,10 @@ internal object AioComposeHook : BaseHook() {
             },
             onHostViewReady = AioRuntimeStore::rememberComposeView,
             onHostViewDestroyed = {
-                AioRuntimeStore.forgetComposeView(it)
-                AioRuntimeStore.markAioSurfaceInactive()
+                if (AioRuntimeStore.latestComposeView?.get() === it) {
+                    AioRuntimeStore.forgetComposeView(it)
+                    AioRuntimeStore.markAioSurfaceInactive()
+                }
             },
             onOwnerDestroyed = {
                 binding.snapshot()
@@ -545,29 +568,6 @@ internal object AioComposeHook : BaseHook() {
             }
         ) {
             AioChatScreen(binding)
-        }
-        mountRoot.keepComposeAioOverlayOnTop()
-        mountRoot.post { mountRoot.keepComposeAioOverlayOnTop() }
-        mountRoot.postDelayed({
-            mountRoot.keepComposeAioOverlayOnTop()
-        }, 300L)
-    }
-
-    private fun ViewGroup.keepComposeAioOverlayOnTop() {
-        findViewWithTag<View>(AIO_COMPOSE_TAG)?.let { composeView ->
-            AioRuntimeStore.rememberComposeView(composeView)
-            AioRuntimeStore.markAioSurfaceActive()
-            composeView.visibility = View.VISIBLE
-            composeView.isEnabled = true
-            composeView.isClickable = false
-            composeView.isFocusable = false
-            composeView.isFocusableInTouchMode = false
-            composeView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            composeView.alpha = 1f
-            composeView.elevation = 128f
-            composeView.translationZ = 128f
-            composeView.bringToFront()
-            invalidate()
         }
     }
 

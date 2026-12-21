@@ -42,6 +42,7 @@ internal fun ViewGroup.addHostComposeView(
     layoutParamsFactory: ViewGroup.() -> ViewGroup.LayoutParams,
     lifecycleAnchor: View = this,
     useWindowLayer: Boolean = false,
+    initiallyActive: Boolean = true,
     wrapInContainer: Boolean = true,
     isolateComposition: Boolean = false,
     configure: ComposeView.() -> Unit = {},
@@ -64,6 +65,7 @@ internal fun ViewGroup.addHostComposeView(
         viewTag = tag,
         layoutParamsFactory = layoutParamsFactory,
         useWindowLayer = useWindowLayer,
+        initiallyActive = initiallyActive,
         wrapInContainer = wrapInContainer,
         isolateComposition = isolateComposition,
         configure = configure,
@@ -77,6 +79,10 @@ internal fun ViewGroup.addHostComposeView(
     )
     setTag(bindingKey, binding)
     binding.attachWhenReady()
+}
+
+internal fun ViewGroup.setHostComposeViewActive(bindingKey: Int, active: Boolean) {
+    (getTag(bindingKey) as? HostComposeBinding)?.setActive(active)
 }
 
 internal fun ViewGroup.removeHostComposeView(
@@ -100,6 +106,7 @@ private class HostComposeBinding(
     private val viewTag: Any,
     private val layoutParamsFactory: ViewGroup.() -> ViewGroup.LayoutParams,
     private val useWindowLayer: Boolean,
+    initiallyActive: Boolean,
     private val wrapInContainer: Boolean,
     private val isolateComposition: Boolean,
     private val configure: ComposeView.() -> Unit,
@@ -115,6 +122,7 @@ private class HostComposeBinding(
     private var overlayDialog: Dialog? = null
     private var hostView: View? = null
     private var listening = false
+    private var active = initiallyActive
 
     fun attachWhenReady() {
         if (!listening) {
@@ -122,30 +130,44 @@ private class HostComposeBinding(
             listening = true
         }
 
-        if (lifecycleAnchor.isAttachedToWindow) {
+        if (active && lifecycleAnchor.isAttachedToWindow && hostView == null) {
             attachComposeView()
         }
     }
 
     override fun onViewAttachedToWindow(v: View) {
-        attachComposeView()
+        if (active && hostView == null) attachComposeView()
+    }
+
+    fun setActive(active: Boolean) {
+        if (this.active == active) return
+        this.active = active
+        if (active) {
+            if (lifecycleAnchor.isAttachedToWindow && hostView == null) attachComposeView()
+        } else {
+            destroyHost()
+        }
     }
 
     override fun onViewDetachedFromWindow(v: View) {
-        removeComposeView()
-        onOwnerDestroyed()
-        owner?.destroy()
-        owner = null
+        destroyHost()
     }
 
     fun dispose() {
-        removeComposeView()
-        onOwnerDestroyed()
-        owner?.destroy()
-        owner = null
+        destroyHost()
         if (listening) {
             lifecycleAnchor.removeOnAttachStateChangeListener(this)
             listening = false
+        }
+    }
+
+    private fun destroyHost() {
+        val currentOwner = owner
+        removeComposeView()
+        if (currentOwner != null) {
+            onOwnerDestroyed()
+            currentOwner.destroy()
+            owner = null
         }
     }
 

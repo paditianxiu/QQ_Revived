@@ -27,6 +27,9 @@ import me.padi.qqlite.revived.compose.screens.aio.AioUiController
 import me.padi.qqlite.revived.hooks.qav.QavRuntimeStore
 import me.padi.qqlite.revived.shared.model.aio.AioGroupAnnouncement
 import me.padi.qqlite.revived.shared.model.aio.AioChatDetailsPage
+import me.padi.qqlite.revived.shared.model.aio.AioPersonProfile
+import me.padi.qqlite.revived.shared.model.aio.AioFriendRequestResult
+import me.padi.qqlite.revived.shared.model.aio.AioProfileTarget
 import me.padi.qqlite.revived.shared.model.aio.AioChatInfo
 import me.padi.qqlite.revived.shared.model.aio.AioGroupMember
 import me.padi.qqlite.revived.shared.model.aio.AioChatSetting
@@ -57,6 +60,8 @@ internal class AioBinding(
     private val chatDetails by lazy { AioChatDetails(hookState) }
     private val _chatDetailsPage = MutableStateFlow<AioChatDetailsPage?>(null)
     override val chatDetailsPage: StateFlow<AioChatDetailsPage?> = _chatDetailsPage
+    private val _avatarProfile = MutableStateFlow<AioProfileTarget?>(null)
+    override val avatarProfile: StateFlow<AioProfileTarget?> = _avatarProfile
     private val rootRef = WeakReference(root)
     private var viewPagerRef = WeakReference(viewPager)
     private var hostFragmentRef = WeakReference(hostFragment)
@@ -170,6 +175,7 @@ internal class AioBinding(
     }
 
     fun clearTransientStateForExit() {
+        _avatarProfile.value = null
         cancelPendingHostAction()
         hostListSyncSequence++
         loadOlderRequestId++
@@ -286,6 +292,10 @@ internal class AioBinding(
     }
 
     override fun navigateBack() {
+        if (_avatarProfile.value != null) {
+            _avatarProfile.value = null
+            return
+        }
         _chatDetailsPage.value?.let { page ->
             _chatDetailsPage.value = if (page == AioChatDetailsPage.Info) null else AioChatDetailsPage.Info
             return
@@ -298,7 +308,7 @@ internal class AioBinding(
             if (popped) {
                 clearTransientStateForExit()
                 AioRuntimeStore.mainHandler.postDelayed({
-                    AioRuntimeStore.releaseAioSurfaceForHome()
+                    if (!AioRuntimeStore.hasActiveAioSurface()) AioRuntimeStore.restoreHomeComposeAfterAio()
                 }, RELEASE_AIO_AFTER_BACK_DELAY_MS)
             }
         }.onFailure {
@@ -311,6 +321,57 @@ internal class AioBinding(
     override fun openPeerPanel() {
         if (currentState.peer.chatType in SINGLE_CHAT_TYPE..GROUP_CHAT_TYPE) {
             _chatDetailsPage.value = AioChatDetailsPage.Info
+        }
+    }
+
+    override fun openAvatarProfile(message: AioMessage) {
+        val state = currentState
+        val peer = state.peer
+        val group = peer.chatType == GROUP_CHAT_TYPE
+        val privatePeer = !message.isSelf && peer.chatType == SINGLE_CHAT_TYPE
+        val uid = message.senderUid.ifBlank { peer.peerId.takeIf { privatePeer }.orEmpty() }
+        val number = message.senderUin.takeIf { it > 0L }
+            ?: (peer.chatUin.takeIf { it > 0L } ?: state.peerNumber)?.takeIf { privatePeer }
+            ?: 0L
+        if (uid.isBlank() && number == 0L && !message.isSelf) {
+            hookState.showHostToast("暂无该发送者的个人资料")
+            return
+        }
+        val avatar = message.avatar ?: AvatarSpec(1, uid, number, WeakReference(hostFragment()))
+        _avatarProfile.value = AioProfileTarget(
+            avatar = avatar.copy(uid = uid, uin = number),
+            displayName = message.senderName.takeUnless { it == message.senderUid }.orEmpty().ifBlank {
+                when {
+                    message.isSelf -> "我"
+                    privatePeer -> peer.chatNick.orEmpty().ifBlank { "联系人" }
+                    group -> "群成员"
+                    else -> "联系人"
+                }
+            },
+            isSelf = message.isSelf,
+            groupCode = peer.chatUin.takeIf { group && it > 0L },
+            groupName = peer.chatNick.takeIf { group }
+        )
+    }
+
+    override suspend fun loadAvatarProfile(target: AioProfileTarget): AioPersonProfile =
+        chatDetails.loadAvatarProfile(target)
+
+    override suspend fun requestAvatarFriend(profile: AioPersonProfile, message: String): AioFriendRequestResult {
+        val target = checkNotNull(_avatarProfile.value)
+        check(!target.isSelf && target.groupCode != null && profile.isFriend == false)
+        return chatDetails.requestFriend(profile, message)
+    }
+
+    override fun openAvatarChat(profile: AioPersonProfile) {
+        val target = _avatarProfile.value ?: return
+        if (target.isSelf || target.groupCode == null || profile.isFriend != true) return
+        runCatching {
+            chatDetails.openPrivateChat(checkNotNull(hostFragment()), profile, target.displayName)
+            _avatarProfile.value = null
+        }.onFailure {
+            module.logHook(Log.WARN, "Unable to open a private chat from the group member profile", it)
+            hookState.showHostToast("打开私聊失败，请重试")
         }
     }
 

@@ -172,6 +172,7 @@ import androidx.compose.ui.platform.LocalContext
 internal fun AioChatScreen(controller: AioUiController) {
     val uiState by controller.uiState.collectAsState()
     val detailsPage by controller.chatDetailsPage.collectAsState()
+    val avatarProfile by controller.avatarProfile.collectAsState()
     val pagingMessages = controller.pagingMessages.collectAsLazyPagingItems()
     val density = LocalDensity.current
     val fallbackContainerSize = LocalWindowInfo.current.containerSize
@@ -198,7 +199,7 @@ internal fun AioChatScreen(controller: AioUiController) {
             drawContent()
         }
         ApplyTransparentSystemBars(MiuixTheme.colorScheme.surface)
-        if (detailsPage == null) {
+        if (detailsPage == null && avatarProfile == null) {
             Scaffold(topBar = {
                 AioTopBar(
                     peer = uiState.peer,
@@ -287,8 +288,13 @@ internal fun AioChatScreen(controller: AioUiController) {
                 onSelectIndex = controller::selectLongPressMenu
             )
         }
-        detailsPage?.let { page ->
-            AioChatDetailsScreen(page, uiState.peer, uiState.peerNumber, uiState.peerAvatar, controller)
+        val target = avatarProfile
+        if (target != null) {
+            AioPersonProfileScreen(target, controller)
+        } else {
+            detailsPage?.let { page ->
+                AioChatDetailsScreen(page, uiState.peer, uiState.peerNumber, uiState.peerAvatar, controller)
+            }
         }
     }
 }
@@ -2174,17 +2180,20 @@ internal fun AioAvatar(
     modifier: Modifier = Modifier,
     useHostAvatar: Boolean = true
 ) {
+    val avatarAction = if (message == null) Modifier else Modifier.combinedClickable(
+        interactionSource = null,
+        indication = null,
+        onClickLabel = "查看个人资料",
+        onClick = { controller.openAvatarProfile(message) },
+        onDoubleClick = { controller.doubleTapAvatar(message) }
+    )
     Box(
         modifier = modifier
             .size(size.dp)
             .clip(CircleShape)
             .background(MiuixTheme.colorScheme.primaryContainer.copy(alpha = 0.22f))
             .border(1.dp, MiuixTheme.colorScheme.outline.copy(alpha = 0.18f), CircleShape)
-            .pointerInput(message?.key ?: spec?.stableKey() ?: fallback) {
-                detectTapGestures(
-                    onDoubleTap = { message?.let(controller::doubleTapAvatar) }
-                )
-            },
+            .then(avatarAction),
         contentAlignment = Alignment.Center
     ) {
         if (useHostAvatar && spec != null && (spec.uid.isNotBlank() || spec.uin > 0L)) {
@@ -2193,6 +2202,10 @@ internal fun AioAvatar(
                 update = { view ->
                     (view as? ImageView)?.scaleType = ImageView.ScaleType.CENTER_CROP
                     controller.reloadAvatar(view, spec)
+                    if (message != null) {
+                        view.isClickable = false
+                        view.isLongClickable = false
+                    }
                 },
                 modifier = Modifier
                     .fillMaxSize()

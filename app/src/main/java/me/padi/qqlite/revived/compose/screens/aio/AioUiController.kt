@@ -9,6 +9,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import me.padi.qqlite.revived.shared.model.aio.AioGroupAnnouncement
 import me.padi.qqlite.revived.shared.model.aio.AioChatDetailsPage
+import me.padi.qqlite.revived.shared.model.aio.AioPersonProfile
+import me.padi.qqlite.revived.shared.model.aio.AioFriendRequestResult
+import me.padi.qqlite.revived.shared.model.aio.AioProfileTarget
 import me.padi.qqlite.revived.shared.model.aio.AioChatInfo
 import me.padi.qqlite.revived.shared.model.aio.AioGroupMember
 import me.padi.qqlite.revived.shared.model.aio.AioChatSetting
@@ -23,9 +26,14 @@ internal interface AioUiController {
     val uiState: StateFlow<AioUiState>
     val pagingMessages: Flow<PagingData<AioMessage>>
     val chatDetailsPage: StateFlow<AioChatDetailsPage?>
+    val avatarProfile: StateFlow<AioProfileTarget?>
 
     fun navigateBack()
     fun openPeerPanel()
+    fun openAvatarProfile(message: AioMessage)
+    suspend fun loadAvatarProfile(target: AioProfileTarget): AioPersonProfile
+    suspend fun requestAvatarFriend(profile: AioPersonProfile, message: String): AioFriendRequestResult
+    fun openAvatarChat(profile: AioPersonProfile)
     fun showChatDetailsPage(page: AioChatDetailsPage)
     suspend fun loadChatInfo(): AioChatInfo
     suspend fun loadGroupMembers(): List<AioGroupMember>

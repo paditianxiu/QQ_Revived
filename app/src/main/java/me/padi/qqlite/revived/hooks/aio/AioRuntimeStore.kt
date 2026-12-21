@@ -50,10 +50,12 @@ internal object AioRuntimeStore {
 
     fun registerBinding(root: View, hostFragment: Any?, binding: AioBinding) {
         latestBinding = WeakReference(binding)
-        bindingsByRoot[root] = WeakReference(binding)
         if (hostFragment != null) {
+            val previous = findBindingForFragment(hostFragment)
+            if (previous !== binding) bindingsByRoot.entries.removeAll { it.value.get() === previous }
             bindingsByFragment[hostFragment] = WeakReference(binding)
         }
+        bindingsByRoot[root] = WeakReference(binding)
     }
 
     fun unregisterBinding(hostFragment: Any?) {
@@ -227,6 +229,11 @@ internal object AioRuntimeStore {
     fun findBindingForFragment(hostFragment: Any?): AioBinding? {
         if (hostFragment == null) return null
         return bindingsByFragment[hostFragment]?.get()
+    }
+
+    fun findRootForFragment(hostFragment: Any?): ViewGroup? {
+        val binding = findBindingForFragment(hostFragment) ?: return null
+        return bindingsByRoot.entries.firstOrNull { it.value.get() === binding }?.key as? ViewGroup
     }
 
     fun findBindingForView(view: View?): AioBinding? {
