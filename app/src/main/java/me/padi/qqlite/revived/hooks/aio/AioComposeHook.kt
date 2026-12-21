@@ -459,18 +459,19 @@ internal object AioComposeHook : BaseHook() {
         runCatching {
             module.intercept(method) {
                 val rows = (args.getOrNull(0) as? Iterable<*>)?.toList()
-                AioRuntimeStore.rememberNickNameAbility(
-                    thisObject,
-                    state.nickNameAbilityMemberInfoCacheField
-                )
                 val result = proceed()
-                AioRuntimeStore.rememberNickNameAbility(
-                    thisObject,
-                    state.nickNameAbilityMemberInfoCacheField
-                )
-                val binding = AioRuntimeStore.latestBinding?.get()
-                if (binding != null && !rows.isNullOrEmpty()) {
-                    binding.upsertMessagesFromHost(rows)
+                runCatching {
+                    val repo = state.nickNameAbilityRepoField?.get(thisObject) ?: return@runCatching
+                    val peer = state.readRepoPeer(repo) ?: return@runCatching
+                    if (peer.first != GROUP_CHAT_TYPE) return@runCatching
+                    val groupCode = peer.second.toLongOrNull()?.takeIf { it > 0L } ?: return@runCatching
+                    val binding = AioRuntimeStore.findBindingForPeer(peer) ?: return@runCatching
+                    @Suppress("UNCHECKED_CAST")
+                    val infos = state.nickNameAbilityMemberInfoCacheField?.get(thisObject) as? Map<String, Any>
+                    if (!infos.isNullOrEmpty()) AioRuntimeStore.mergeMemberInfoCache(groupCode, infos)
+                    if (!rows.isNullOrEmpty()) binding.upsertMessagesFromHost(rows)
+                }.onFailure {
+                    module.logHook(Log.WARN, "AIO group nickname sync skipped", it)
                 }
                 result
             }

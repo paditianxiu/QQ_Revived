@@ -66,6 +66,7 @@ internal data class AioHookState(
     val nickNameAbilityClass: Class<*>?,
     val nickNameAbilityInjectMethod: Method?,
     val nickNameAbilityMemberInfoCacheField: Field?,
+    val nickNameAbilityRepoField: Field?,
     val watchMsgListRepoClass: Class<*>?,
     val watchAioListVbClass: Class<*>?,
     val watchAioListCreateViewMethod: Method?,
@@ -110,6 +111,9 @@ internal data class AioHookState(
     val msgTimeGetter: Method,
     val timeStampGetter: Method,
     val msgTypeGetter: Method,
+    val msgChatTypeGetter: Method,
+    val msgPeerUidGetter: Method,
+    val msgPeerUinGetter: Method,
     val senderUidGetter: Method,
     val senderUinGetter: Method,
     val sendNickNameGetter: Method?,
@@ -254,10 +258,19 @@ internal data class AioHookState(
             val senderUid = senderUidGetter.invokeString(msgRecord).orEmpty()
             val senderUin = senderUinGetter.invokeLong(msgRecord)
             val isSelf = isSelfMethod.invoke(data) as? Boolean == true
-            val senderName = readSenderName(data, msgRecord, senderUid)
-            val badges = readSenderBadges(data, msgRecord)
+            val chatType = msgChatTypeGetter.invokeInt(msgRecord)
+            val groupCode = if (chatType == GROUP_CHAT_TYPE) {
+                msgPeerUidGetter.invokeString(msgRecord)?.toLongOrNull()?.takeIf { it > 0L }
+                    ?: msgPeerUinGetter.invokeLong(msgRecord).takeIf { it > 0L }
+                    ?: readPeerInfo(hostFragment)?.groupCode()
+            } else null
+            val memberInfo = if (chatType == GROUP_CHAT_TYPE) {
+                watchMsgMemberInfoField?.get(data) ?: AioRuntimeStore.findMemberInfo(groupCode, senderUid)
+            } else null
+            val senderName = readSenderName(data, msgRecord, senderUid, memberInfo, chatType)
+            val badges = if (chatType == SINGLE_CHAT_TYPE) emptyList() else readSenderBadges(msgRecord, memberInfo)
             val showTimeDivider = readShowTimeDivider(data)
-            val parsed = parseElements(msgRecord)
+            val parsed = parseElements(msgRecord, groupCode)
             val rawKind = parsed.rawKind.takeIf { it != AioMessageKind.Unsupported }
                 ?: AioMessageKind.fromMsgType(msgType)
             if (shouldDebugWallet(rawKind, parsed.text)) {
@@ -1364,7 +1377,7 @@ internal data class AioHookState(
         return null
     }
 
-    private fun parseElements(msgRecord: Any): ParsedMessage {
+    private fun parseElements(msgRecord: Any, groupCode: Long?): ParsedMessage {
         val elements = elementsGetter.invoke(msgRecord) as? Iterable<*> ?: return ParsedMessage()
         val textParts = mutableListOf<String>()
         var media: AioMediaSpec? = null
@@ -1385,7 +1398,7 @@ internal data class AioHookState(
                     ?.let(textParts::add)
             }
             if (replyPreview == null) {
-                replyPreview = replyElementGetter?.invokeAny(element)?.let(::parseReplyPreview)
+                replyPreview = replyElementGetter?.invokeAny(element)?.let { parseReplyPreview(it, groupCode) }
             }
             arkElementGetter.invokeAny(element)?.let { ark ->
                 val preview = parseArkPreview(ark)
@@ -1474,12 +1487,12 @@ internal data class AioHookState(
         )
     }
 
-    private fun parseReplyPreview(reply: Any): AioReplyPreview {
+    private fun parseReplyPreview(reply: Any, groupCode: Long?): AioReplyPreview {
         val senderUid = (reply.findFieldValue("senderUidStr") as? String).orEmpty().trim()
         val senderUin = (reply.findFieldValue("senderUid") as? Long) ?: 0L
         val senderName = (reply.findFieldValue("anonymousNickName") as? String)?.trim()
             ?.takeIf(String::isNotBlank)
-            ?: readMemberInfoDisplayName(AioRuntimeStore.findMemberInfo(senderUid)).orEmpty()
+            ?: readMemberInfoDisplayName(AioRuntimeStore.findMemberInfo(groupCode, senderUid)).orEmpty()
         val hostText = (reply.findFieldValue("sourceMsgText") as? String).orEmpty().trim()
         val elements = (reply.findFieldValue("sourceMsgTextElems") as? Iterable<*>)
             ?.filterNotNull().orEmpty()
@@ -2373,22 +2386,21 @@ internal data class AioHookState(
         return parts.joinToString("").takeIf { it.isNotBlank() }
     }
 
-    private fun readSenderName(data: Any, msgRecord: Any, senderUid: String): String {
+    private fun readSenderName(data: Any, msgRecord: Any, senderUid: String, memberInfo: Any?, chatType: Int): String {
         val hostName = (watchMsgShowNickNameField?.get(data) as? CharSequence)
             ?.toString()
             ?.takeIf { it.isNotBlank() }
         if (hostName != null) return hostName
-        readMemberInfoDisplayName(resolveMemberInfo(data, senderUid))?.let { return it }
-        val memberName = sendMemberNameGetter?.invokeString(msgRecord)?.takeIf { it.isNotBlank() }
-        if (memberName != null) return memberName
+        readMemberInfoDisplayName(memberInfo)?.let { return it }
+        if (chatType != SINGLE_CHAT_TYPE) {
+            sendMemberNameGetter?.invokeString(msgRecord)?.takeIf { it.isNotBlank() }?.let { return it }
+        }
         val nickName = sendNickNameGetter?.invokeString(msgRecord)?.takeIf { it.isNotBlank() }
         if (nickName != null) return nickName
         return senderUid
     }
 
-    private fun readSenderBadges(data: Any, msgRecord: Any): List<AioMessageBadge> {
-        val senderUid = senderUidGetter.invokeString(msgRecord).orEmpty()
-        val memberInfo = resolveMemberInfo(data, senderUid)
+    private fun readSenderBadges(msgRecord: Any, memberInfo: Any?): List<AioMessageBadge> {
         buildMemberInfoBadge(memberInfo)?.let { return listOf(it) }
 
         val badges = linkedSetOf<AioMessageBadge>()
@@ -2399,11 +2411,6 @@ internal data class AioHookState(
 
         addFallbackRoleBadge(badges, memberInfo)
         return badges.toList()
-    }
-
-    private fun resolveMemberInfo(data: Any, senderUid: String): Any? {
-        return watchMsgMemberInfoField?.get(data)
-            ?: AioRuntimeStore.findMemberInfo(senderUid)
     }
 
     private fun readMemberInfoDisplayName(memberInfo: Any?): String? {
@@ -2687,7 +2694,7 @@ internal data class AioHookState(
             val watchMsgItemClass = classLoader.findTargetClass(WATCH_AIO_MSG_ITEM_CLASS)
             val nickNameAbilityClass = classLoader.findOptionalClass(NICK_NAME_ABILITY_CLASS)
             val nickNameAbilityMemberInfoCacheField = nickNameAbilityClass?.let {
-                findOptionalField(it, "memberInfoCache")
+                findOptionalField(it, "memberInfoCache") ?: findOptionalField(it, "d")
             }
             val kernelServiceUtilClass = classLoader.findOptionalClass(KERNEL_SERVICE_UTIL_CLASS)
             val groupMemberListCallbackClass =
@@ -2769,6 +2776,7 @@ internal data class AioHookState(
                 nickNameAbilityClass = nickNameAbilityClass,
                 nickNameAbilityInjectMethod = nickNameAbilityClass?.optionalMethod("a", List::class.java),
                 nickNameAbilityMemberInfoCacheField = nickNameAbilityMemberInfoCacheField,
+                nickNameAbilityRepoField = nickNameAbilityClass?.let { findOptionalField(it, "c") },
                 watchMsgListRepoClass = watchMsgListRepoClass,
                 watchAioListVbClass = watchAioListVbClass,
                 watchAioListCreateViewMethod = watchAioListVbClass?.declaredMethods
@@ -2862,6 +2870,9 @@ internal data class AioHookState(
                 msgTimeGetter = msgRecordClass.requiredMethod("getMsgTime"),
                 timeStampGetter = msgRecordClass.requiredMethod("getTimeStamp"),
                 msgTypeGetter = msgRecordClass.requiredMethod("getMsgType"),
+                msgChatTypeGetter = msgRecordClass.requiredMethod("getChatType"),
+                msgPeerUidGetter = msgRecordClass.requiredMethod("getPeerUid"),
+                msgPeerUinGetter = msgRecordClass.requiredMethod("getPeerUin"),
                 senderUidGetter = msgRecordClass.requiredMethod("getSenderUid"),
                 senderUinGetter = msgRecordClass.requiredMethod("getSenderUin"),
                 sendNickNameGetter = msgRecordClass.optionalMethod("getSendNickName"),

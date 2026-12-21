@@ -18,7 +18,6 @@ internal object AioRuntimeStore {
     var latestComposeView: WeakReference<View>? = null
     var latestAioListVb: WeakReference<Any>? = null
     var latestInputBarController: WeakReference<Any>? = null
-    var latestNickNameAbility: WeakReference<Any>? = null
     var disabledHomeComposeView: WeakReference<View>? = null
     var disabledHomeComposeState: ViewState? = null
     var creatingFragment: WeakReference<Any>? = null
@@ -28,14 +27,13 @@ internal object AioRuntimeStore {
     val snapshotsByPeer = LinkedHashMap<String, AioUiState>()
     private val pendingMessages = WeakHashMap<Any, MutableList<AioMessage>>()
     private val reposByPeer = WeakHashMap<Any, Pair<Int, String>>()
-    private var latestMemberInfoCache: Map<String, Any>? = null
+    private val memberInfoByGroup = mutableMapOf<Long, Map<String, Any>>()
 
     fun reset() {
         latestBinding = null
         latestComposeView = null
         latestAioListVb = null
         latestInputBarController = null
-        latestNickNameAbility = null
         disabledHomeComposeView = null
         disabledHomeComposeState = null
         creatingFragment = null
@@ -45,7 +43,7 @@ internal object AioRuntimeStore {
         snapshotsByPeer.clear()
         pendingMessages.clear()
         synchronized(reposByPeer) { reposByPeer.clear() }
-        latestMemberInfoCache = null
+        synchronized(memberInfoByGroup) { memberInfoByGroup.clear() }
     }
 
     fun registerBinding(root: View, hostFragment: Any?, binding: AioBinding) {
@@ -94,33 +92,22 @@ internal object AioRuntimeStore {
         }
     }
 
-    fun rememberNickNameAbility(ability: Any?, cacheField: java.lang.reflect.Field?) {
-        if (ability != null) {
-            latestNickNameAbility = WeakReference(ability)
-        }
-        latestMemberInfoCache = runCatching {
-            @Suppress("UNCHECKED_CAST")
-            cacheField?.get(ability) as? Map<String, Any>
-        }.getOrNull() ?: latestMemberInfoCache
+    fun findMemberInfo(groupCode: Long?, uid: String): Any? = synchronized(memberInfoByGroup) {
+        memberInfoByGroup[groupCode]?.get(uid)
     }
 
-    fun findMemberInfo(uid: String): Any? {
-        if (uid.isBlank()) return null
-        val cache = latestMemberInfoCache ?: return null
-        return cache[uid]
-    }
-
-    fun mergeMemberInfoCache(infos: Map<String, Any>) {
+    fun mergeMemberInfoCache(groupCode: Long, infos: Map<String, Any>) {
         if (infos.isEmpty()) return
-        val merged = LinkedHashMap<String, Any>()
-        latestMemberInfoCache?.let(merged::putAll)
-        merged.putAll(infos)
-        latestMemberInfoCache = merged
+        synchronized(memberInfoByGroup) {
+            memberInfoByGroup[groupCode] = memberInfoByGroup[groupCode].orEmpty() + infos
+        }
     }
 
-    fun clearChatTransientState(peerKey: String?) {
-        latestMemberInfoCache = null
-        peerKey?.takeIf { it.isNotBlank() }?.let(snapshotsByPeer::remove)
+    fun clearChatTransientState(peer: AioPeer) {
+        peer.groupCode()?.let { groupCode ->
+            synchronized(memberInfoByGroup) { memberInfoByGroup.remove(groupCode) }
+        }
+        snapshotsByPeer.remove(peer.stableKey())
     }
 
     fun markAioSurfaceActive() {
@@ -303,3 +290,7 @@ internal object AioRuntimeStore {
     }
 
 }
+
+internal fun AioPeer.groupCode(): Long? = if (chatType == GROUP_CHAT_TYPE) {
+    chatUin.takeIf { it > 0L } ?: peerId.toLongOrNull()?.takeIf { it > 0L }
+} else null

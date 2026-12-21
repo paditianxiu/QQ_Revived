@@ -186,7 +186,7 @@ internal class AioBinding(
         originalImageScope.coroutineContext.cancelChildren()
         requestedOriginalImages.clear()
         clearScrollSnapshotForExit()
-        AioRuntimeStore.clearChatTransientState(currentState.peer.stableKey())
+        AioRuntimeStore.clearChatTransientState(currentState.peer)
     }
 
     fun attachHostMsgRepo(repo: Any?) {
@@ -945,8 +945,7 @@ internal class AioBinding(
 
     private fun requestMissingMemberInfo(rows: List<AioMessage>) {
         val peer = currentState.peer
-        if (peer.chatType != GROUP_CHAT_TYPE) return
-        val groupCode = peer.chatUin.takeIf { it > 0L } ?: peer.peerId.toLongOrNull() ?: return
+        val groupCode = peer.groupCode() ?: return
         val missingUids = rows.asSequence()
             .filter { it.badges.isEmpty() }
             .map { it.senderUid }
@@ -954,9 +953,13 @@ internal class AioBinding(
             .toList()
         if (missingUids.isEmpty()) return
         val requested = hookState.requestGroupMemberInfo(groupCode, missingUids) { infos ->
-            pendingMemberInfoUids.removeAll(infos.keys)
-            AioRuntimeStore.mergeMemberInfoCache(infos)
             runOnMain {
+                val fragment = hostFragment() ?: return@runOnMain
+                if (AioRuntimeStore.findBindingForFragment(fragment) !== this ||
+                    currentState.peer.groupCode() != groupCode
+                ) return@runOnMain
+                pendingMemberInfoUids.removeAll(infos.keys)
+                AioRuntimeStore.mergeMemberInfoCache(groupCode, infos)
                 val operation = hostListOperationRef?.get() ?: return@runOnMain
                 runCatching { hookState.readListUiMessages(operation) }
                     .getOrNull()?.let(::upsertMessagesFromHost)
