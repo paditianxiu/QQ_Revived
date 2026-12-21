@@ -27,6 +27,7 @@ import me.padi.qqlite.revived.hooks.home.ContactNotificationsHook
 import me.padi.qqlite.revived.hooks.home.HomeComposeHook
 import me.padi.qqlite.revived.hooks.home.HomeRecentMenuHook
 import me.padi.qqlite.revived.hooks.home.QZoneNotificationsHook
+import me.padi.qqlite.revived.hooks.login.QrLoginHook
 import me.padi.qqlite.revived.hooks.qav.QavComposeHook
 import java.lang.reflect.Constructor
 import java.lang.reflect.Method
@@ -52,6 +53,7 @@ class ModuleMainKt : XposedModule() {
     )
     private val appHooks: List<BaseHook> = listOf(
         VideoReportHiddenApiHook,
+        QrLoginHook,
         HomeComposeHook,
         ContactNotificationsHook,
         QZoneNotificationsHook,

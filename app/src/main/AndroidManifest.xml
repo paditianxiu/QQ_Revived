@@ -1,12 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application
         android:name=".App"
         android:description="@string/app_description"
+        android:icon="@drawable/qq_revived_logo"
         android:label="QQ Revived"
-        android:theme="@android:style/Theme.DeviceDefault"
-        tools:ignore="MissingApplicationIcon">
+        android:theme="@android:style/Theme.DeviceDefault">
     </application>
 </manifest>
