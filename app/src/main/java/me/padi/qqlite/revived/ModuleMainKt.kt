@@ -14,6 +14,8 @@ import me.padi.qqlite.revived.di.RevivedKoin
 import me.padi.qqlite.revived.hooks.aio.AioComposeHook
 import me.padi.qqlite.revived.hooks.common.AutoSizeHook
 import me.padi.qqlite.revived.hooks.common.BaseHook
+import me.padi.qqlite.revived.hooks.common.CameraHook
+import me.padi.qqlite.revived.hooks.common.GalleryDocumentPickerHook
 import me.padi.qqlite.revived.hooks.common.HostThemeHook
 import me.padi.qqlite.revived.hooks.common.HostLongPressMenuHook
 import me.padi.qqlite.revived.hooks.common.ModuleHookChain
@@ -54,6 +56,8 @@ class ModuleMainKt : XposedModule() {
     private val appHooks: List<BaseHook> = listOf(
         VideoReportHiddenApiHook,
         QrLoginHook,
+        CameraHook,
+        GalleryDocumentPickerHook,
         HomeComposeHook,
         ContactNotificationsHook,
         QZoneNotificationsHook,
