@@ -93,6 +93,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -861,8 +864,12 @@ private fun MessageBubble(
     }
 
     var bubblePositionInWindow by remember(message.key) { mutableStateOf(Offset.Zero) }
-    val onTap by rememberUpdatedState {
-        onClickMessage(message)
+    val links = remember(message.text) { AioMessageLinks(message.text) }
+    val linkColor = if (message.isSelf) contentColor else MiuixTheme.colorScheme.primary
+    val context = LocalContext.current
+    val onTap by rememberUpdatedState { tap: Offset ->
+        val uri = links.uriAt(bubblePositionInWindow + tap)
+        if (uri != null) context.openAioWebLink(uri) else onClickMessage(message)
     }
     val onLongPress by rememberUpdatedState { pressOffset: Offset ->
         onLongPressMessage(
@@ -880,6 +887,16 @@ private fun MessageBubble(
             .onGloballyPositioned { coordinates ->
                 bubblePositionInWindow = coordinates.positionInWindow()
             }
+            .semantics {
+                if (message.renderKind in listOf(AioMessageKind.Text, AioMessageKind.Image, AioMessageKind.Giphy)) {
+                    customActions = links.urls.map { uri ->
+                        CustomAccessibilityAction("打开链接：$uri") {
+                            context.openAioWebLink(uri)
+                            true
+                        }
+                    }
+                }
+            }
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
             replyPreview?.let { preview ->
@@ -887,13 +904,15 @@ private fun MessageBubble(
                 if (message.renderKind != AioMessageKind.Reply) Spacer(Modifier.height(7.dp))
             }
             when (message.renderKind) {
-                AioMessageKind.Text -> TextMessageContent(message, contentColor)
+                AioMessageKind.Text -> AioLinkedText(links, contentColor, linkColor, fontSize = 15.sp)
                 AioMessageKind.Reply -> Unit
                 AioMessageKind.Call -> CallMessageContent(message, contentColor)
                 AioMessageKind.Image, AioMessageKind.Giphy -> ImageMessageContent(
                     message = message,
                     renderRevision = renderRevision,
-                    contentColor = contentColor
+                    contentColor = contentColor,
+                    links = links,
+                    linkColor = linkColor
                 )
 
                 AioMessageKind.Video -> VideoMessageContent(
@@ -917,7 +936,7 @@ private fun MessageBubble(
         }
         Box(
             modifier = Modifier.matchParentSize().pointerInput(message.key) {
-                detectTapGestures(onTap = { onTap() }, onLongPress = { onLongPress(it) })
+                detectTapGestures(onTap = { onTap(it) }, onLongPress = { onLongPress(it) })
             }
         )
     }
@@ -1020,7 +1039,9 @@ private fun TextMessageContent(message: AioMessage, contentColor: Color) {
 private fun ImageMessageContent(
     message: AioMessage,
     renderRevision: Long,
-    contentColor: Color
+    contentColor: Color,
+    links: AioMessageLinks,
+    linkColor: Color
 ) {
     val media = message.media
     val animationSources = remember(message.renderKind, media, renderRevision) {
@@ -1079,9 +1100,10 @@ private fun ImageMessageContent(
         }
     }
     if (message.text.isNotBlank() && message.text != "图片") {
-        Text(
-            text = message.text,
-            color = contentColor,
+        AioLinkedText(
+            links = links,
+            contentColor = contentColor,
+            linkColor = linkColor,
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 7.dp)
         )
