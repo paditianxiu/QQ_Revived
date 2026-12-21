@@ -43,6 +43,7 @@ internal fun ViewGroup.addHostComposeView(
     lifecycleAnchor: View = this,
     useWindowLayer: Boolean = false,
     initiallyActive: Boolean = true,
+    animateWindow: Boolean = true,
     wrapInContainer: Boolean = true,
     isolateComposition: Boolean = false,
     configure: ComposeView.() -> Unit = {},
@@ -66,6 +67,7 @@ internal fun ViewGroup.addHostComposeView(
         layoutParamsFactory = layoutParamsFactory,
         useWindowLayer = useWindowLayer,
         initiallyActive = initiallyActive,
+        animateWindow = animateWindow,
         wrapInContainer = wrapInContainer,
         isolateComposition = isolateComposition,
         configure = configure,
@@ -107,6 +109,7 @@ private class HostComposeBinding(
     private val layoutParamsFactory: ViewGroup.() -> ViewGroup.LayoutParams,
     private val useWindowLayer: Boolean,
     initiallyActive: Boolean,
+    private val animateWindow: Boolean,
     private val wrapInContainer: Boolean,
     private val isolateComposition: Boolean,
     private val configure: ComposeView.() -> Unit,
@@ -311,6 +314,7 @@ private class HostComposeBinding(
             setGravity(Gravity.TOP or Gravity.START)
             StatusBarHook.applyWindowStatusBarPolicy(this)
             attributes = attributes.apply {
+                if (!animateWindow) windowAnimations = 0
                 width = hostDecor?.width?.takeIf { it > 0 } ?: ViewGroup.LayoutParams.MATCH_PARENT
                 height = hostDecor?.height?.takeIf { it > 0 } ?: ViewGroup.LayoutParams.MATCH_PARENT
                 x = 0
@@ -454,10 +458,10 @@ private class HostComposeBinding(
 
     private fun removeComposeView() {
         val dialogHost = hostView?.takeIf { overlayDialog != null }
-        dialogHost?.disposeComposeChildren()
         overlayDialog?.setOnDismissListener(null)
         overlayDialog?.dismiss()
         overlayDialog = null
+        dialogHost?.disposeComposeChildren()
 
         val currentHost = hostView ?: root.findViewWithTag<View>(viewTag)
         hostView = null

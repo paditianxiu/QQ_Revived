@@ -103,6 +103,8 @@ internal class AioBinding(
 
     val currentState: AioUiState
         get() = _uiState.value
+    var suppressHostExitAnimation = false
+        private set
 
     fun updateHost(hostFragment: Any?, viewPager: View?, peer: AioPeer) {
         if (hostFragmentRef.get() !== hostFragment) peerNumberLookupStarted = false
@@ -292,6 +294,7 @@ internal class AioBinding(
     }
 
     override fun navigateBack() {
+        if (suppressHostExitAnimation) return
         if (_avatarProfile.value != null) {
             _avatarProfile.value = null
             return
@@ -304,14 +307,17 @@ internal class AioBinding(
             if (viewPagerRef.get().moveToPreviousAIOFrame()) {
                 return
             }
+            suppressHostExitAnimation = true
             val popped = hostFragmentRef.get()?.popWatchFragment() == true
             if (popped) {
                 clearTransientStateForExit()
                 AioRuntimeStore.mainHandler.postDelayed({
+                    suppressHostExitAnimation = false
                     if (!AioRuntimeStore.hasActiveAioSurface()) AioRuntimeStore.restoreHomeComposeAfterAio()
                 }, RELEASE_AIO_AFTER_BACK_DELAY_MS)
-            }
+            } else suppressHostExitAnimation = false
         }.onFailure {
+            suppressHostExitAnimation = false
             clearTransientStateForExit()
             AioRuntimeStore.releaseAioSurfaceForHome()
             module.logHook(Log.WARN, "AIO compose back failed", it)
@@ -1194,11 +1200,9 @@ internal class AioBinding(
     }
 
     private fun Any.popWatchFragment(): Boolean {
-        val popMethod = javaClass.methods.firstOrNull {
-            it.name == "pop" && it.parameterTypes.isEmpty()
-        } ?: return false
-        popMethod.invoke(this)
-        return true
+        val navHost = hookState.classLoader.loadClass("androidx.navigation.fragment.NavHostFragment")
+        val controller = navHost.getMethod("U", hookState.fragmentClass).invoke(null, this) ?: return false
+        return controller.javaClass.getMethod("j").invoke(controller) == true
     }
 
     private companion object {

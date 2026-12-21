@@ -1,6 +1,7 @@
 package me.padi.qqlite.revived.hooks.aio
 
 import android.graphics.Color
+import android.content.Context
 import android.os.Bundle
 import android.os.Looper
 import android.util.Log
@@ -22,6 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal object AioComposeHook : BaseHook() {
     private var fragmentHookInstalled = false
+    private var exitAnimationHookInstalled = false
     private var faceBubbleEffectHookInstalled = false
     private var messageHookInstalled = false
     private var listUiHookInstalled = false
@@ -34,6 +36,7 @@ internal object AioComposeHook : BaseHook() {
 
     override fun reset() {
         fragmentHookInstalled = false
+        exitAnimationHookInstalled = false
         faceBubbleEffectHookInstalled = false
         messageHookInstalled = false
         listUiHookInstalled = false
@@ -51,11 +54,43 @@ internal object AioComposeHook : BaseHook() {
         hookFaceBubbleEffect(module, targetClassLoader)
         val state = hookState ?: AioHookState.create(targetClassLoader).also { hookState = it }
         hookFragment(module, state)
+        hookExitAnimation(module, state)
         hookMessageBind(module, state)
         hookListUiOperation(module, state)
         hookMsgListRepo(module, state)
         hookWatchAioListVb(module, state)
         hookNickNameAbility(module, state)
+    }
+
+    private fun hookExitAnimation(module: ModuleMainKt, state: AioHookState) {
+        if (exitAnimationHookInstalled) return
+        runCatching {
+            val fragmentAnim = state.classLoader.findTargetClass("androidx.fragment.app.FragmentAnim")
+            val loadAnimation = fragmentAnim.getDeclaredMethod(
+                "loadAnimation", Context::class.java, state.fragmentClass,
+                java.lang.Boolean.TYPE, java.lang.Boolean.TYPE
+            )
+            val setAnimations = state.fragmentClass.getDeclaredMethod(
+                "setAnimations", Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE
+            ).apply { isAccessible = true }
+            val setNextTransition = state.fragmentClass.getDeclaredMethod(
+                "setNextTransition", Integer.TYPE
+            ).apply { isAccessible = true }
+            module.intercept(loadAnimation) {
+                val fragment = args.getOrNull(1)
+                val binding = AioRuntimeStore.findBindingForFragment(fragment)
+                if (binding?.suppressHostExitAnimation == true && args.getOrNull(2) == false && args.getOrNull(3) == true) {
+                    setAnimations.invoke(fragment, 0, 0, 0, 0)
+                    setNextTransition.invoke(fragment, 0)
+                    null
+                } else {
+                    proceed()
+                }
+            }
+            exitAnimationHookInstalled = true
+        }.onFailure {
+            module.logHook(Log.WARN, "AIO exit animation hook skipped", it)
+        }
     }
 
     private fun hookFaceBubbleEffect(module: ModuleMainKt, classLoader: ClassLoader) {
@@ -540,6 +575,7 @@ internal object AioComposeHook : BaseHook() {
             lifecycleAnchor = this,
             useWindowLayer = true,
             initiallyActive = false,
+            animateWindow = false,
             wrapInContainer = false,
             configure = {
                 isClickable = false

@@ -26,6 +26,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -96,6 +97,7 @@ internal fun AioChatDetailsScreen(
         AioChatDetailsPage.Announcements -> "群公告"
     }
     val colors = MiuixTheme.colorScheme
+    val savedPages = rememberSaveableStateHolder()
     ApplyTransparentSystemBars(colors.secondaryVariant)
     Scaffold(
         containerColor = colors.secondaryVariant,
@@ -108,96 +110,98 @@ internal fun AioChatDetailsScreen(
         }
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding).hostNavigationBarsPadding(), contentAlignment = Alignment.TopCenter) {
-            androidx.compose.runtime.key(page) {
-                LazyColumn(
-                    modifier = Modifier.widthIn(max = 720.dp).fillMaxSize(),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                     when (page) {
-                        AioChatDetailsPage.Info -> {
-                            val people = (members as? LoadState.Ready)?.value
-                            val name = if (!group && !peer.chatNick.isNullOrBlank()) peer.displayName else data?.name ?: peer.displayName
-                            val number = data?.number ?: peer.chatUin.takeIf { it > 0L } ?: resolvedNumber
-                            val numberLabel = if (group) "群号" else "QQ号"
-                            val count = data?.memberCount ?: people?.size
-                            item {
-                                DetailsCard {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        AioAvatar(controller, spec = avatar, fallback = name, size = 56)
-                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text(name, fontSize = 18.sp, fontWeight = FontWeight.Medium)
-                                            val subtitle = if (group) count?.let { "$it 位成员" } else number?.let { "QQ号：$it" }
-                                            subtitle?.let { SecondaryText(it) }
-                                        }
-                                    }
-                                }
-                            }
-                            item {
-                                DetailsCard {
-                                    Text("$numberLabel：${number ?: "暂未获取"}")
-                                    SectionLabel(if (group) "群简介" else "个性签名")
-                                    when (info) {
-                                        LoadState.Loading -> AppLoadingIndicator()
-                                        LoadState.Failed -> Retry("资料加载失败") { infoAttempt++ }
-                                        is LoadState.Ready -> SecondaryText(data?.description ?: if (group) "暂无简介" else "暂无签名")
-                                    }
-                                }
-                            }
-                            if (group) {
+            AioPageTransition(page = page, pageDepth = { it.ordinal }) { destination ->
+                savedPages.SaveableStateProvider(destination.name) {
+                    LazyColumn(
+                        modifier = Modifier.widthIn(max = 720.dp).fillMaxSize(),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        when (destination) {
+                            AioChatDetailsPage.Info -> {
+                                val people = (members as? LoadState.Ready)?.value
+                                val name = if (!group && !peer.chatNick.isNullOrBlank()) peer.displayName else data?.name ?: peer.displayName
+                                val number = data?.number ?: peer.chatUin.takeIf { it > 0L } ?: resolvedNumber
+                                val numberLabel = if (group) "群号" else "QQ号"
+                                val count = data?.memberCount ?: people?.size
                                 item {
-                                    Card(Modifier.fillMaxWidth()) {
-                                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                            SectionLabel(count?.let { "群成员（$it）" } ?: "群成员")
-                                            when (members) {
-                                                LoadState.Loading -> AppLoadingIndicator()
-                                                LoadState.Failed -> Retry("群成员加载失败") { membersAttempt++ }
-                                                is LoadState.Ready -> MemberPreview(people.orEmpty(), controller)
+                                    DetailsCard {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            AioAvatar(controller, spec = avatar, fallback = name, size = 56)
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text(name, fontSize = 18.sp, fontWeight = FontWeight.Medium)
+                                                val subtitle = if (group) count?.let { "$it 位成员" } else number?.let { "QQ号：$it" }
+                                                subtitle?.let { SecondaryText(it) }
                                             }
-                                        }
-                                        DetailLink(count?.let { "查看全部 $it 位成员" } ?: "查看全部成员") {
-                                            controller.showChatDetailsPage(AioChatDetailsPage.Members)
                                         }
                                     }
                                 }
                                 item {
-                                    Card(Modifier.fillMaxWidth()) {
-                                        val latest = announcementRows.firstOrNull()
-                                        val summary = latest?.let { notice ->
-                                            notice.title.ifBlank {
-                                                notice.text.lineSequence().firstOrNull(String::isNotBlank) ?: "图片公告"
+                                    DetailsCard {
+                                        Text("$numberLabel：${number ?: "暂未获取"}")
+                                        SectionLabel(if (group) "群简介" else "个性签名")
+                                        when (info) {
+                                            LoadState.Loading -> AppLoadingIndicator()
+                                            LoadState.Failed -> Retry("资料加载失败") { infoAttempt++ }
+                                            is LoadState.Ready -> SecondaryText(data?.description ?: if (group) "暂无简介" else "暂无签名")
+                                        }
+                                    }
+                                }
+                                if (group) {
+                                    item {
+                                        Card(Modifier.fillMaxWidth()) {
+                                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                                SectionLabel(count?.let { "群成员（$it）" } ?: "群成员")
+                                                when (members) {
+                                                    LoadState.Loading -> AppLoadingIndicator()
+                                                    LoadState.Failed -> Retry("群成员加载失败") { membersAttempt++ }
+                                                    is LoadState.Ready -> MemberPreview(people.orEmpty(), controller)
+                                                }
                                             }
-                                        } ?: when (announcements) {
-                                            LoadState.Loading -> "正在加载"
-                                            LoadState.Failed -> "加载失败，点击查看并重试"
-                                            is LoadState.Ready -> if (info == LoadState.Loading) "正在加载" else "暂无群公告"
+                                            DetailLink(count?.let { "查看全部 $it 位成员" } ?: "查看全部成员") {
+                                                controller.showChatDetailsPage(AioChatDetailsPage.Members)
+                                            }
                                         }
-                                        DetailLink("群公告", summary) {
-                                            controller.showChatDetailsPage(AioChatDetailsPage.Announcements)
+                                    }
+                                    item {
+                                        Card(Modifier.fillMaxWidth()) {
+                                            val latest = announcementRows.firstOrNull()
+                                            val summary = latest?.let { notice ->
+                                                notice.title.ifBlank {
+                                                    notice.text.lineSequence().firstOrNull(String::isNotBlank) ?: "图片公告"
+                                                }
+                                            } ?: when (announcements) {
+                                                LoadState.Loading -> "正在加载"
+                                                LoadState.Failed -> "加载失败，点击查看并重试"
+                                                is LoadState.Ready -> if (info == LoadState.Loading) "正在加载" else "暂无群公告"
+                                            }
+                                            DetailLink("群公告", summary) {
+                                                controller.showChatDetailsPage(AioChatDetailsPage.Announcements)
+                                            }
                                         }
                                     }
                                 }
-                            }
-                            if (data?.pinned != null || data?.muted != null) item {
-                                Card(Modifier.fillMaxWidth()) {
-                                    data.pinned?.let { pinned ->
-                                        SettingRow("置顶聊天", Icons.Filled.PushPin, pinned, !settingBusy) {
-                                            scope.launch { model.updateSetting(AioChatSetting.Pinned, it) { controller.updateChatSetting(AioChatSetting.Pinned, it) } }
+                                if (data?.pinned != null || data?.muted != null) item {
+                                    Card(Modifier.fillMaxWidth()) {
+                                        data.pinned?.let { pinned ->
+                                            SettingRow("置顶聊天", Icons.Filled.PushPin, pinned, !settingBusy) {
+                                                scope.launch { model.updateSetting(AioChatSetting.Pinned, it) { controller.updateChatSetting(AioChatSetting.Pinned, it) } }
+                                            }
                                         }
-                                    }
-                                    data.muted?.let { muted ->
-                                        SettingRow("消息免打扰", Icons.Filled.NotificationsOff, muted, !settingBusy) {
-                                            scope.launch { model.updateSetting(AioChatSetting.Muted, it) { controller.updateChatSetting(AioChatSetting.Muted, it) } }
+                                        data.muted?.let { muted ->
+                                            SettingRow("消息免打扰", Icons.Filled.NotificationsOff, muted, !settingBusy) {
+                                                scope.launch { model.updateSetting(AioChatSetting.Muted, it) { controller.updateChatSetting(AioChatSetting.Muted, it) } }
+                                            }
                                         }
+                                        if (settingError) Text("设置失败，请重试", Modifier.padding(14.dp), color = colors.error)
                                     }
-                                    if (settingError) Text("设置失败，请重试", Modifier.padding(14.dp), color = colors.error)
                                 }
                             }
+                            AioChatDetailsPage.Members -> memberItems(members, controller) { membersAttempt++ }
+                            AioChatDetailsPage.Announcements -> announcementItems(
+                                announcements, announcementRows, info == LoadState.Loading
+                            ) { noticesAttempt++ }
                         }
-                        AioChatDetailsPage.Members -> memberItems(members, controller) { membersAttempt++ }
-                        AioChatDetailsPage.Announcements -> announcementItems(
-                            announcements, announcementRows, info == LoadState.Loading
-                        ) { noticesAttempt++ }
                     }
                 }
             }
