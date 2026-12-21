@@ -46,10 +46,8 @@ internal data class HomeHookState(
     val selfOperationTitleMethod: Method?,
     val viewOnClickMethod: Method?,
     val qZoneMainFrameClass: Class<*>,
-    val qZoneElementClickMethod: Method?,
     val qZoneFeedEngineMethod: Method?,
     val qZoneLoadMoreMethod: Method?,
-    val businessFeedDataClass: Class<*>,
     val watchAvatarViewClass: Class<*>?,
     val watchAvatarConstructor: Constructor<*>?,
     val avatarFacadeCompanion: Any?,
@@ -408,7 +406,6 @@ internal data class HomeHookState(
             val contactBaseItemClass = classLoader.findTargetClass(CONTACT_BASE_ITEM_CLASS)
             val selfOperationItemClass = classLoader.findTargetClass(SELF_OPERATION_ITEM_CLASS)
             val qZoneMainFrameClass = classLoader.findTargetClass(QZONE_MAIN_FRAME_CLASS)
-            val businessFeedDataClass = classLoader.findTargetClass(BUSINESS_FEED_DATA_CLASS)
             val watchAvatarViewClass = classLoader.findOptionalClass(WATCH_AVATAR_VIEW_CLASS)
             val avatarFacadeClass = classLoader.findOptionalClass(AVATAR_FACADE_CLASS)
             val avatarOptionBuilderClass =
@@ -480,19 +477,10 @@ internal data class HomeHookState(
                     "onClick", viewClass
                 ),
                 qZoneMainFrameClass = qZoneMainFrameClass,
-                qZoneElementClickMethod = qZoneMainFrameClass.getDeclaredMethod(
-                    "A",
-                    viewClass,
-                    Integer.TYPE,
-                    businessFeedDataClass,
-                    Integer.TYPE,
-                    Any::class.java
-                ).apply { isAccessible = true },
                 qZoneFeedEngineMethod = findMethodInHierarchy(qZoneMainFrameClass, "g0"),
                 qZoneLoadMoreMethod = classLoader.findOptionalClass(
                     "com.tencent.watch.qzone_impl.common.activities.QZoneBaseFeedEngine"
                 )?.let { findMethodInHierarchy(it, "a") },
-                businessFeedDataClass = businessFeedDataClass,
                 watchAvatarViewClass = watchAvatarViewClass,
                 watchAvatarConstructor = watchAvatarViewClass?.getDeclaredConstructor(
                     Context::class.java,

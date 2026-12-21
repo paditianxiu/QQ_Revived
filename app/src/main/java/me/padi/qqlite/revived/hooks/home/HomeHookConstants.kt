@@ -14,7 +14,6 @@ internal const val SETTING_ITEM_PROVIDER_CLASS = "com.tencent.qqnt.watch.selftab
 internal const val SELF_OPERATION_ITEM_CLASS = "com.tencent.qqnt.watch.selftab.item.SelfOperationItem"
 internal const val FRAGMENT_CLASS = "androidx.fragment.app.Fragment"
 internal const val QZONE_MAIN_FRAME_CLASS = "com.tencent.watch.qzone_impl.frame.QZoneMainFrame"
-internal const val BUSINESS_FEED_DATA_CLASS = "com.tencent.watch.qzone_impl.feed.model.BusinessFeedData"
 internal const val WATCH_AVATAR_VIEW_CLASS = "com.tencent.qqnt.avatar.WatchAvatarView"
 internal const val AVATAR_FACADE_CLASS = "com.tencent.qqnt.avatar.AvatarFacade"
 internal const val AVATAR_OPTION_BUILDER_CLASS = "com.tencent.qqnt.avatar.AvatarOption\$Builder"

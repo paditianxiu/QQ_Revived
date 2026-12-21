@@ -21,7 +21,7 @@ interface HomeUiController {
     fun clickRecent(row: RecentRow)
     fun longClickRecent(row: RecentRow)
     fun clickContact(row: ContactRow)
-    fun clickQZone(row: QZoneFeedRow, fakeView: View?)
+    suspend fun sendQZoneComment(row: QZoneFeedRow, text: String): String?
     fun openQZoneVideo(row: QZoneFeedRow, anchor: View): Boolean
     fun clickSelfAction(row: SelfActionRow, fakeView: View?)
     fun updateRecentScroll(snapshot: ScrollSnapshot)

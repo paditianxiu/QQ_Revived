@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -31,18 +32,22 @@ import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -71,15 +76,21 @@ import me.padi.qqlite.revived.shared.model.home.PictureSpec
 import me.padi.qqlite.revived.shared.model.home.QZoneFeedRow
 import me.padi.qqlite.revived.shared.model.home.QZoneVideoSpec
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.theme.LocalDismissState
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import top.yukonga.miuix.kmp.utils.overScrollVertical
+import top.yukonga.miuix.kmp.window.WindowDialog
 
 private data class QZonePictureSelection(val pictures: List<PictureSpec>, val index: Int)
 
@@ -97,6 +108,7 @@ internal fun QZoneFeedPage(
     }
     val listState = rememberHomeListState(uiState.qzoneScroll)
     var pictureSelection by remember { mutableStateOf<QZonePictureSelection?>(null) }
+    var commentTarget by remember { mutableStateOf<QZoneFeedRow?>(null) }
     PersistListScroll(listState, controller::updateQZoneScroll)
     LaunchedEffect(listState, rows.size) {
         snapshotFlow {
@@ -124,9 +136,12 @@ internal fun QZoneFeedPage(
             Spacer(modifier = Modifier.height(8.dp))
         }
         items(rows, key = { it.key }) { row ->
-            QZoneFeedCard(controller, row) { index ->
-                pictureSelection = QZonePictureSelection(row.pictures, index)
-            }
+            QZoneFeedCard(
+                controller = controller,
+                row = row,
+                onCommentClick = { commentTarget = row },
+                onPictureClick = { index -> pictureSelection = QZonePictureSelection(row.pictures, index) }
+            )
         }
         item(key = "qzone-bottom-spacer") {
             Spacer(modifier = Modifier.height(8.dp))
@@ -135,19 +150,27 @@ internal fun QZoneFeedPage(
     pictureSelection?.let { selection ->
         QZonePictureViewer(selection) { pictureSelection = null }
     }
+    commentTarget?.let { target ->
+        QZoneCommentDialog(
+            row = target,
+            onDismiss = { commentTarget = null },
+            onSend = { controller.sendQZoneComment(target, it) }
+        )
+    }
 }
 
 @Composable
 private fun QZoneFeedCard(
     controller: HomeUiController,
     row: QZoneFeedRow,
+    onCommentClick: () -> Unit,
     onPictureClick: (Int) -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         pressFeedbackType = PressFeedbackType.Sink,
         showIndication = true,
-        onClick = { controller.clickQZone(row, null) },
+        onClick = onCommentClick,
         colors = CardDefaults.defaultColors(
             color = MiuixTheme.colorScheme.surfaceVariant,
             contentColor = MiuixTheme.colorScheme.onSurface
@@ -196,6 +219,73 @@ private fun QZoneFeedCard(
                 QZoneVideoPreview(controller, row, video)
             }
             QZoneFeedEngagement(row)
+        }
+    }
+}
+
+@Composable
+private fun QZoneCommentDialog(row: QZoneFeedRow, onDismiss: () -> Unit, onSend: suspend (String) -> String?) {
+    val scope = rememberCoroutineScope()
+    var draft by rememberSaveable(row.key) { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val sendEnabled = draft.isNotBlank() && !sending
+
+    WindowDialog(
+        title = "评论动态",
+        summary = row.title,
+        show = true,
+        onDismissRequest = { if (!sending) onDismiss() }
+    ) {
+        val focusRequester = remember { FocusRequester() }
+        val dismiss = LocalDismissState.current ?: onDismiss
+        LaunchedEffect(focusRequester) { focusRequester.requestFocus() }
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            TextField(
+                value = draft,
+                onValueChange = {
+                    draft = it
+                    error = null
+                },
+                label = "评论内容",
+                enabled = !sending,
+                singleLine = false,
+                minLines = 3,
+                maxLines = 6,
+                modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp).focusRequester(focusRequester)
+            )
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                TextButton(text = "取消", onClick = dismiss, enabled = !sending, modifier = Modifier.weight(1f))
+                Button(
+                    onClick = {
+                        if (sending) return@Button
+                        val text = draft.trim().takeIf(String::isNotEmpty) ?: return@Button
+                        sending = true
+                        error = null
+                        scope.launch {
+                            val failure = onSend(text)
+                            sending = false
+                            if (failure == null) dismiss() else error = failure
+                        }
+                    },
+                    enabled = sendEnabled,
+                    colors = ButtonDefaults.buttonColorsPrimary(),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = if (sending) "正在发送" else "发送",
+                        color = if (sendEnabled) MiuixTheme.colorScheme.onPrimary
+                        else MiuixTheme.colorScheme.disabledOnPrimary
+                    )
+                }
+            }
         }
     }
 }

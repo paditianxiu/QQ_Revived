@@ -122,16 +122,9 @@ internal class HomeBinding(
         )
     }
 
-    override fun clickQZone(row: QZoneFeedRow, fakeView: View?) {
-        val fragment = row.fragmentRef.get() ?: return
-        state.qZoneElementClickMethod?.invoke(
-            fragment,
-            fakeView ?: eventViewRef.get() ?: viewPagerRef.get(),
-            1,
-            row.rawFeed,
-            row.index,
-            null
-        )
+    override suspend fun sendQZoneComment(row: QZoneFeedRow, text: String): String? {
+        val currentRow = currentState.qzoneFeeds.firstOrNull { it.key == row.key } ?: row
+        return postQZoneComment(currentRow, text)
     }
 
     override fun openQZoneVideo(row: QZoneFeedRow, anchor: View): Boolean {
