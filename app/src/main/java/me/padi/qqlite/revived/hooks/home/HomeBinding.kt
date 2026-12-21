@@ -142,6 +142,8 @@ internal class HomeBinding(
         )
     }
 
+    override suspend fun refreshSelfProfile() = refreshHomeProfile(state.classLoader)
+
     override fun updateRecentScroll(snapshot: ScrollSnapshot) {
         viewModel.updateRecentScroll(snapshot)
     }

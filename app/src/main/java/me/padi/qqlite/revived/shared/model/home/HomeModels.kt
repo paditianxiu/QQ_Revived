@@ -7,8 +7,16 @@ import me.padi.qqlite.revived.shared.model.ui.RevivedWidthSizeClass
 import java.lang.ref.WeakReference
 
 data class HomeProfile(
-    val uid: String? = null, val nickName: String? = null, val avatarPath: String? = null
+    val uid: String? = null,
+    val nickName: String? = null,
+    val avatarPath: String? = null,
+    val qqNumber: String? = null,
+    val signature: String? = null,
+    val basicDetails: List<HomeProfileDetail> = emptyList(),
+    val extendedDetails: List<HomeProfileDetail> = emptyList()
 )
+
+data class HomeProfileDetail(val label: String, val value: String)
 
 data class HomeUiState(
     val pages: List<HomePage> = emptyList(),

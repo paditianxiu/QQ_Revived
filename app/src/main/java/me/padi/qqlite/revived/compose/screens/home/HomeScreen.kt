@@ -55,7 +55,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -63,7 +62,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import coil3.compose.AsyncImage
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -77,7 +75,6 @@ import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import me.padi.qqlite.revived.compose.component.avatar.HostAvatar
-import me.padi.qqlite.revived.compose.component.avatar.rememberImageRequest
 import me.padi.qqlite.revived.compose.component.bottombar.BottomBar
 import me.padi.qqlite.revived.compose.component.bottombar.BottomBarItemSpec
 import me.padi.qqlite.revived.compose.component.bottombar.SideRail
@@ -118,6 +115,10 @@ internal fun HomeScreen(controller: HomeUiController) {
     val pages = uiState.pages
     val currentIndex = uiState.currentIndex.coerceInHome(pages)
     val profile = uiState.profile
+    val showingProfile = pages.getOrNull(currentIndex)?.title == "我的"
+    LaunchedEffect(controller, showingProfile, profile.uid) {
+        if (showingProfile) controller.refreshSelfProfile()
+    }
     val bottomBarItems = remember(pages) {
         pages.map { page ->
             BottomBarItemSpec(
@@ -542,7 +543,7 @@ private fun HostAppIcon(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun HomeProfileAvatar(
+internal fun HomeProfileAvatar(
     controller: HomeUiController, profile: HomeProfile, modifier: Modifier = Modifier, sizeDp: Int
 ) {
     Box(
@@ -553,31 +554,18 @@ private fun HomeProfileAvatar(
             .border(1.dp, MiuixTheme.colorScheme.outline.copy(alpha = 0.28f), CircleShape),
         contentAlignment = Alignment.Center
     ) {
-        val uid = profile.uid.orEmpty()
-        if (uid.isNotBlank()) {
-            HostAvatar(
-                controller = controller, spec = AvatarSpec(
-                    chatType = 1,
-                    uid = uid,
-                    uin = uid.toLongOrNull() ?: 0L,
-                    fragmentRef = controller.hostFragmentRef
-                ), fallback = profile.nickName?.take(1).orEmpty(), sizeDp = sizeDp
-            )
-        } else if (!profile.avatarPath.isNullOrBlank()) {
-            AsyncImage(
-                model = rememberImageRequest(profile.avatarPath, "home-profile"),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape)
-            )
-        } else {
-            Text(text = profile.nickName?.take(1)?.takeIf { it.isNotBlank() } ?: "Q",
-                color = MiuixTheme.colorScheme.primary,
-                fontSize = (sizeDp * 0.52f).sp,
-                fontWeight = FontWeight.Bold)
-        }
+        HostAvatar(
+            controller = controller,
+            spec = AvatarSpec(
+                chatType = 1,
+                uid = profile.uid.orEmpty(),
+                uin = profile.qqNumber?.toLongOrNull() ?: 0L,
+                fragmentRef = controller.hostFragmentRef,
+                imageUrl = profile.avatarPath.takeIf { profile.uid.isNullOrBlank() }
+            ),
+            fallback = profile.nickName.orEmpty(),
+            sizeDp = sizeDp
+        )
     }
 }
 
