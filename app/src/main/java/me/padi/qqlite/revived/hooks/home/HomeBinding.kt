@@ -4,10 +4,12 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import android.view.View
+import android.widget.Toast
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStoreOwner
 import me.padi.qqlite.revived.compose.screens.home.HomeUiController
 import me.padi.qqlite.revived.di.RevivedKoin
+import me.padi.qqlite.revived.hooks.login.QrLoginHook
 import me.padi.qqlite.revived.shared.model.home.AvatarSpec
 import me.padi.qqlite.revived.shared.model.home.ContactRow
 import me.padi.qqlite.revived.shared.model.home.ContactTab
@@ -140,6 +142,14 @@ internal class HomeBinding(
         state.viewOnClickMethod?.invoke(
             row.rawAction, fakeView ?: eventViewRef.get() ?: viewPagerRef.get()
         )
+    }
+
+    override fun confirmLogout(row: SelfActionRow) {
+        runCatching { QrLoginHook.logoutAndSwitchAccount(row.rawAction) }.onFailure {
+            Log.w(HOME_HOOK_TAG, "Unable to sign out and switch QQ accounts", it)
+            val context = eventViewRef.get()?.context ?: viewPagerRef.get()?.context
+            if (context != null) Toast.makeText(context, "退出登录失败，请重试", Toast.LENGTH_SHORT).show()
+        }
     }
 
     override suspend fun refreshSelfProfile() = refreshHomeProfile(state.classLoader)

@@ -39,11 +39,16 @@ import me.padi.qqlite.revived.shared.model.home.HomeProfile
 import me.padi.qqlite.revived.shared.model.home.HomeProfileDetail
 import me.padi.qqlite.revived.shared.model.home.HomeUiState
 import me.padi.qqlite.revived.shared.model.home.HomeWindowInfo
+import me.padi.qqlite.revived.shared.model.home.SelfActionRow
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
+import top.yukonga.miuix.kmp.window.WindowDialog
 
 @Composable
 internal fun ProfileActionsPage(
@@ -55,6 +60,7 @@ internal fun ProfileActionsPage(
     val context = LocalContext.current
     val actions = uiState.visibleSelfActions
     var showModuleSettings by remember { mutableStateOf(false) }
+    var pendingLogout by remember { mutableStateOf<SelfActionRow?>(null) }
     val gridPadding = if (windowInfo.useNavigationRail) 20.dp else 16.dp
 
     LazyVerticalGrid(
@@ -91,18 +97,17 @@ internal fun ProfileActionsPage(
 
         items(actions, key = { it.title }) { row ->
             val visual = profileActionVisual(row.title)
+            val onClick = {
+                if (row.title == LOGOUT_TITLE) pendingLogout = row else controller.clickSelfAction(row, null)
+            }
 
             GridItem(
                 title = row.title,
                 subtitle = visual.subtitle,
                 icon = visual.icon,
                 iconColor = visual.iconColor,
-                onClick = {
-                    controller.clickSelfAction(row, null)
-                },
-                onLongClick = {
-                    controller.clickSelfAction(row, null)
-                }
+                onClick = onClick,
+                onLongClick = onClick
             )
         }
     }
@@ -124,6 +129,31 @@ internal fun ProfileActionsPage(
             RevivedThemeState.updateLiquidGlassEnabled(context, enabled)
         }
     )
+
+    WindowDialog(
+        title = "退出登录？",
+        summary = "退出当前账号后，将进入扫码登录页面。",
+        show = pendingLogout != null,
+        onDismissRequest = { pendingLogout = null }
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            TextButton(text = "取消", onClick = { pendingLogout = null }, modifier = Modifier.weight(1f))
+            Button(
+                onClick = {
+                    val row = pendingLogout ?: return@Button
+                    pendingLogout = null
+                    controller.confirmLogout(row)
+                },
+                colors = ButtonDefaults.buttonColorsPrimary(),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("确认退出", color = MiuixTheme.colorScheme.onPrimary)
+            }
+        }
+    }
 }
 
 @Composable
@@ -201,7 +231,7 @@ private fun profileActionVisual(title: String): ProfileActionVisual {
     return when (title) {
         "我" -> ProfileActionVisual(Icons.Filled.AccountCircle, colors.primary, "查看个人信息")
         "修改资料" -> ProfileActionVisual(Icons.Filled.Edit, colors.error, "修改账号资料")
-        "退出账号" -> ProfileActionVisual(
+        LOGOUT_TITLE -> ProfileActionVisual(
             Icons.AutoMirrored.Filled.Logout,
             colors.onSurfaceVariantSummary,
             "退出当前登录"
@@ -212,5 +242,6 @@ private fun profileActionVisual(title: String): ProfileActionVisual {
 }
 
 private const val MODULE_SETTINGS_TITLE = "模块设置"
+private const val LOGOUT_TITLE = "退出账号"
 
 

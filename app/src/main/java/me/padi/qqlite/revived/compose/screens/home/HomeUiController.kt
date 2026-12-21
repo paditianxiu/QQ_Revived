@@ -25,6 +25,7 @@ interface HomeUiController {
     fun openQZoneNotifications(): Boolean
     fun openQZoneVideo(row: QZoneFeedRow, anchor: View): Boolean
     fun clickSelfAction(row: SelfActionRow, fakeView: View?)
+    fun confirmLogout(row: SelfActionRow)
     suspend fun refreshSelfProfile()
     fun updateRecentScroll(snapshot: ScrollSnapshot)
     fun requestRecentLoadMore()
