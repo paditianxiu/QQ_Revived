@@ -105,7 +105,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
@@ -749,7 +748,9 @@ private fun rememberChatDay(): ZonedDateTime {
             addAction(Intent.ACTION_TIME_CHANGED)
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
         }
-        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        // These protected broadcasts come from Android. Registering directly also works
+        // on older devices where the QQ host lacks AndroidX's receiver permission.
+        context.registerReceiver(receiver, filter)
         value = ZonedDateTime.now().truncatedTo(ChronoUnit.DAYS)
         awaitDispose { context.unregisterReceiver(receiver) }
     }

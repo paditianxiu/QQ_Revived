@@ -13,8 +13,8 @@ android {
         minSdk = 26
         targetSdk = 37
         compileSdkMinor = 2
-        versionCode = 106
-        versionName = "1.0.6"
+        versionCode = 107
+        versionName = "1.0.7"
 
         ndk {
             abiFilters.addAll(
